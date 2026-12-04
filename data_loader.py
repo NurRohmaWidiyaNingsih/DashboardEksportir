@@ -34,6 +34,7 @@ EXPORT_CLUSTERS = [
     "Logam, Perhiasan, Keramik & Kaca",
     "Mesin, Elektronik, Kendaraan & Instrumen",
     "Mineral & Energi",
+    "Lain-lain & Tidak Terklasifikasi",
 ]
 PROVINCE_ALIASES = {
     "JAWA TIMUR": "JAWA TIMUR",
@@ -145,12 +146,13 @@ def _generate_estimated_exports(
         "Papua Nugini": ([0, 1, 2, 3, 4, 5, 8], 0.52),
         "Afrika Selatan": ([0, 1, 2, 3, 4, 5, 6, 8], 0.66),
     }
-    base_values = [180_000, 240_000, 310_000, 280_000, 220_000, 350_000, 270_000, 400_000, 190_000]
+    base_values = [180_000, 240_000, 310_000, 280_000, 220_000, 350_000, 270_000, 400_000, 190_000, 90_000]
     province_factors = {"JAWA TIMUR": 1.0, "BALI": 0.34, "NUSA TENGGARA BARAT": 0.28, "NUSA TENGGARA TIMUR": 0.22}
     counts = {(province, cluster): count for province, cluster, count in cluster_counts}
     rows = []
     for province in REGIONAL_PROVINCES:
         for destination, (active_clusters, destination_factor) in destinations.items():
+            active_clusters = (*active_clusters, 9)
             for cluster_index in active_clusters:
                 cluster = EXPORT_CLUSTERS[cluster_index]
                 exporter_count = counts.get((province, cluster), 0)
