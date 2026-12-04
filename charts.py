@@ -123,8 +123,11 @@ def cluster_revenue_donut(frame: pd.DataFrame) -> go.Figure:
 
 def destination_revenue(frame: pd.DataFrame) -> go.Figure:
     revenue = frame.groupby("destination", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=True)
+    if len(revenue) > 20:
+        revenue = revenue.nlargest(20, "value_usd").sort_values("value_usd", ascending=True)
     fig = px.bar(revenue, x="value_usd", y="destination", orientation="h", color="value_usd", color_continuous_scale=["#D5EAF7", COLORS["blue"], COLORS["navy"]])
-    fig.update_layout(title="Peringkat Negara Tujuan", xaxis_title="Nilai ekspor (USD)", yaxis_title="Negara tujuan", coloraxis_showscale=False, xaxis_tickprefix="USD ", xaxis_tickformat="~s")
+    title = "20 Negara Tujuan dengan Revenue Terbesar" if len(frame["destination"].unique()) > 20 else "Peringkat Negara Tujuan"
+    fig.update_layout(title=title, xaxis_title="Nilai ekspor (USD)", yaxis_title="Negara tujuan", coloraxis_showscale=False, xaxis_tickprefix="USD ", xaxis_tickformat="~s")
     fig.update_traces(hovertemplate="Negara: %{y}<br>Revenue: USD %{x:,.0f}<extra></extra>", texttemplate="USD %{x:,.0f}", textposition="outside", cliponaxis=False)
     return _style(fig, max(400, min(620, 34 * len(revenue) + 110)))
 
@@ -132,7 +135,11 @@ def destination_revenue(frame: pd.DataFrame) -> go.Figure:
 def cluster_revenue_ranking(frame: pd.DataFrame) -> go.Figure:
     revenue = frame.groupby("cluster_name", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=True)
     fig = px.bar(revenue, x="value_usd", y="cluster_name", orientation="h", color="value_usd", color_continuous_scale=["#D5EAF7", COLORS["blue"], COLORS["navy"]])
-    fig.update_layout(title="Estimasi Ekspor per Klaster", xaxis_title="Nilai ekspor (USD)", yaxis_title="Klaster komoditas", coloraxis_showscale=False, xaxis_tickprefix="USD ", xaxis_tickformat="~s")
+    destinations = frame["destination"].dropna().unique() if "destination" in frame.columns else []
+    is_estimated = frame["is_estimated"].any() if "is_estimated" in frame.columns else False
+    prefix = "Estimasi Revenue" if is_estimated else "Revenue"
+    title = f"{prefix} per Segmen ke {destinations[0]}" if len(destinations) == 1 else f"{prefix} per Segmen Industri"
+    fig.update_layout(title=title, xaxis_title="Revenue ekspor (USD)", yaxis_title="Segmen industri", coloraxis_showscale=False, xaxis_tickprefix="USD ", xaxis_tickformat="~s")
     fig.update_traces(hovertemplate="Klaster: %{y}<br>Revenue: USD %{x:,.0f}<extra></extra>", texttemplate="USD %{x:,.0f}", textposition="outside", cliponaxis=False)
     return _style(fig, max(410, min(650, 38 * len(revenue) + 130)))
 
@@ -140,6 +147,8 @@ def cluster_revenue_ranking(frame: pd.DataFrame) -> go.Figure:
 def province_revenue_contribution(frame: pd.DataFrame) -> go.Figure:
     revenue = frame.groupby("province", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=False)
     fig = px.bar(revenue, x="province", y="value_usd", color="province", color_discrete_map=PROVINCE_COLORS)
-    fig.update_layout(title="Kontribusi Provinsi Pengirim", xaxis_title="Provinsi", yaxis_title="Nilai ekspor (USD)", showlegend=False, yaxis_tickprefix="USD ", yaxis_tickformat="~s")
+    destinations = frame["destination"].dropna().unique() if "destination" in frame.columns else []
+    title = f"Revenue per Provinsi ke {destinations[0]}" if len(destinations) == 1 else "Kontribusi Revenue per Provinsi"
+    fig.update_layout(title=title, xaxis_title="Provinsi pengirim", yaxis_title="Nilai ekspor (USD)", showlegend=False, yaxis_tickprefix="USD ", yaxis_tickformat="~s")
     fig.update_traces(hovertemplate="Provinsi: %{x}<br>Revenue: USD %{y:,.0f}<extra></extra>", texttemplate="USD %{y:,.0f}", textposition="outside", cliponaxis=False)
     return _style(fig, 430)

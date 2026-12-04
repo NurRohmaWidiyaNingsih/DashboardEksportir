@@ -108,6 +108,36 @@ def _normalize_export_columns(frame: pd.DataFrame) -> pd.DataFrame | None:
     return result
 
 
+def _normalize_recap_country(frame: pd.DataFrame) -> pd.DataFrame:
+    result = frame[["province", "destination", "value_usd"]].copy()
+    result["province"] = result["province"].map(lambda value: PROVINCE_ALIASES.get(_text(value).upper(), _text(value).upper()))
+    result["destination"] = result["destination"].map(_text)
+    result["value_usd"] = pd.to_numeric(result["value_usd"], errors="coerce")
+    result = result.dropna(subset=["value_usd"])
+    result = result[
+        result["province"].isin(REGIONAL_PROVINCES)
+        & result["destination"].ne("")
+        & result["value_usd"].gt(0)
+    ]
+    return result.groupby(["province", "destination"], as_index=False)["value_usd"].sum()
+
+
+def _normalize_recap_cluster(frame: pd.DataFrame) -> pd.DataFrame:
+    result = frame[["province", "cluster_name", "value_usd"]].copy()
+    result["province"] = result["province"].map(lambda value: PROVINCE_ALIASES.get(_text(value).upper(), _text(value).upper()))
+    result["cluster_name"] = result["cluster_name"].map(
+        lambda value: CLUSTER_ALIASES.get(re.sub(r"\W+", "", _text(value).casefold()), _text(value))
+    )
+    result["value_usd"] = pd.to_numeric(result["value_usd"], errors="coerce")
+    result = result.dropna(subset=["value_usd"])
+    result = result[
+        result["province"].isin(REGIONAL_PROVINCES)
+        & result["cluster_name"].ne("")
+        & result["value_usd"].gt(0)
+    ]
+    return result.groupby(["province", "cluster_name"], as_index=False)["value_usd"].sum()
+
+
 def _generate_estimated_exports(
     cluster_counts: tuple[tuple[str, str, int], ...],
 ) -> pd.DataFrame:
@@ -174,8 +204,37 @@ def _generate_estimated_exports(
 def load_export_data(
     files_signature: tuple[tuple[str, float], ...],
     cluster_counts: tuple[tuple[str, str, int], ...],
-) -> tuple[pd.DataFrame, str, bool]:
-    """Muat transaksi lokal; gunakan estimasi berlabel jika sumber aktual tidak ada."""
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, str, bool]:
+    """Muat tabel negara/klaster aktual, detail rute bila tersedia, atau fallback estimasi."""
+    for file_name, _modified_time in files_signature:
+        path = Path(file_name)
+        if path.suffix.casefold() != ".xlsx":
+            continue
+        try:
+            workbook = pd.ExcelFile(path, engine="openpyxl")
+            if {"Country_by_Province", "Cluster_by_Province"}.issubset(workbook.sheet_names):
+                country_raw = pd.read_excel(workbook, sheet_name="Country_by_Province")
+                cluster_raw = pd.read_excel(workbook, sheet_name="Cluster_by_Province")
+                countries = _normalize_recap_country(country_raw)
+                clusters = _normalize_recap_cluster(cluster_raw)
+                if not countries.empty and not clusters.empty:
+                    cluster_shares = clusters.copy()
+                    cluster_shares["province_cluster_total"] = cluster_shares.groupby("province")["value_usd"].transform("sum")
+                    cluster_shares["product_share"] = (
+                        cluster_shares["value_usd"] / cluster_shares["province_cluster_total"]
+                    )
+                    routes = countries.merge(
+                        cluster_shares[["province", "cluster_name", "product_share"]],
+                        on="province",
+                        how="inner",
+                    )
+                    routes["value_usd"] = routes["value_usd"] * routes["product_share"]
+                    routes = routes.drop(columns="product_share")
+                    routes["is_estimated"] = True
+                    return countries, clusters, routes, path.name, False
+        except (OSError, ValueError, ImportError):
+            continue
+
     frames = []
     for file_name, _modified_time in files_signature:
         path = Path(file_name)
@@ -192,9 +251,18 @@ def load_export_data(
         except Exception:
             continue
     if frames:
-        return pd.concat(frames, ignore_index=True), "Data transaksi lokal", False
+        routes = pd.concat(frames, ignore_index=True)
+        countries = routes.groupby(["province", "destination"], as_index=False)["value_usd"].sum()
+        clusters = routes.groupby(["province", "cluster_name"], as_index=False)["value_usd"].sum()
+        routes = routes.groupby(["province", "destination", "cluster_name"], as_index=False)["value_usd"].sum()
+        routes["is_estimated"] = False
+        return countries, clusters, routes, "Data transaksi lokal", False
     estimated = _generate_estimated_exports(cluster_counts)
-    return estimated, "Estimasi demonstrasi (bukan nilai ekspor aktual)", True
+    countries = estimated.groupby(["province", "destination"], as_index=False)["value_usd"].sum()
+    clusters = estimated.groupby(["province", "cluster_name"], as_index=False)["value_usd"].sum()
+    routes = estimated.groupby(["province", "destination", "cluster_name"], as_index=False)["value_usd"].sum()
+    routes["is_estimated"] = True
+    return countries, clusters, routes, "Estimasi demonstrasi (bukan nilai ekspor aktual)", True
 
 
 def _text(value: object) -> str:

@@ -13,7 +13,6 @@ from charts import (
     contact_completeness,
     destination_revenue,
     exporter_type_by_province,
-    province_revenue_contribution,
     province_sector_mix,
     top_districts,
 )
@@ -101,7 +100,10 @@ if directory_data.empty:
 export_files = find_export_files()
 file_signature = tuple((str(path), path.stat().st_mtime) for path in export_files)
 try:
-    export_data, export_source, is_estimated = load_export_data(file_signature, _cluster_counts(directory_data))
+    country_data, cluster_data, route_data, export_source, is_estimated = load_export_data(
+        file_signature,
+        _cluster_counts(directory_data),
+    )
 except Exception as error:
     st.error(f"Data nilai ekspor gagal disiapkan: {error}")
     st.stop()
@@ -111,7 +113,7 @@ st.caption("Direktori BPS 2020 · Jawa Timur · Bali · Nusa Tenggara Barat · N
 if is_estimated:
     st.warning(f"Sumber nilai ekspor: {export_source}. Angka ini hanya untuk demonstrasi analitik, bukan statistik/revenue aktual. Tambahkan file transaksi lokal untuk menggantinya.")
 else:
-    st.success(f"Sumber nilai ekspor: {export_source} · {len(export_data):,} baris transaksi")
+    st.success(f"Sumber nilai ekspor: {export_source} · {country_data['destination'].nunique():,} negara tujuan")
 
 tab_province, tab_country, tab_summary, tab_directory, tab_audit = st.tabs(
     ["View Provinsi", "View Negara", "Ringkasan Direktori", "Direktori & Prospek", "Audit Kualitas"]
@@ -126,8 +128,8 @@ with tab_province:
             default=REGIONAL_PROVINCES,
             key="province_view_provinces",
         )
-    province_scope = export_data[export_data["province"].isin(province_selection)]
-    route_destinations = sorted(export_data["destination"].dropna().unique())
+    province_scope = country_data[country_data["province"].isin(province_selection)]
+    route_destinations = sorted(province_scope["destination"].dropna().unique())
     with destination_filter_col:
         destination_selection = st.multiselect(
             "Negara tujuan (opsional)",
@@ -137,6 +139,10 @@ with tab_province:
     province_revenue = province_scope
     if destination_selection:
         province_revenue = province_revenue[province_revenue["destination"].isin(destination_selection)]
+    cluster_scope = cluster_data[cluster_data["province"].isin(province_selection)]
+    route_scope = route_data[route_data["province"].isin(province_selection)]
+    if destination_selection and not route_scope.empty:
+        route_scope = route_scope[route_scope["destination"].isin(destination_selection)]
 
     if province_revenue.empty:
         st.warning("Tidak ada transaksi ekspor untuk kombinasi provinsi dan negara tujuan ini.")
@@ -145,20 +151,30 @@ with tab_province:
         st.metric("Total nilai ekspor pada pilihan", _usd(total_revenue), f"{province_revenue['destination'].nunique()} negara tujuan")
         chart_col, ranking_col = st.columns([1, 1.15])
         with chart_col:
-            st.plotly_chart(cluster_revenue_donut(province_revenue), width="stretch")
+            if not route_scope.empty:
+                if route_scope["is_estimated"].any():
+                    st.info("Estimasi per segmen = revenue negara-provinsi × pangsa segmen provinsi. Nilai per negara aktual; pembagian segmen diestimasi dan total segmen direkonsiliasi ke revenue rute.")
+                st.plotly_chart(cluster_revenue_donut(route_scope), width="stretch")
+            elif destination_selection:
+                st.info("File sumber tidak memuat rincian revenue gabungan negara tujuan dan klaster. Komposisi klaster untuk rute ini tidak ditampilkan agar angka tidak terkesan aktual.")
+            elif not cluster_scope.empty:
+                st.plotly_chart(cluster_revenue_donut(cluster_scope), width="stretch")
         with ranking_col:
             st.plotly_chart(destination_revenue(province_revenue), width="stretch")
-        cluster_ranking = province_revenue.groupby("cluster_name", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=False)
-        cluster_ranking["Kontribusi"] = cluster_ranking["value_usd"] / total_revenue
-        cluster_ranking["Nilai Ekspor"] = cluster_ranking["value_usd"].map(_usd)
-        st.subheader("Peringkat Klaster pada Rute Terpilih")
-        st.dataframe(
-            cluster_ranking[["cluster_name", "Nilai Ekspor", "Kontribusi"]].rename(columns={"cluster_name": "Klaster Komoditas"}),
-            width="stretch",
-            hide_index=True,
-            column_config={"Kontribusi": st.column_config.ProgressColumn("Kontribusi", format="percent", min_value=0, max_value=1)},
-        )
-        active_clusters = set(province_revenue["cluster_name"])
+        ranked_cluster_data = route_scope if not route_scope.empty else cluster_scope if not destination_selection else pd.DataFrame()
+        active_clusters = set(ranked_cluster_data["cluster_name"]) if not ranked_cluster_data.empty else set()
+        if not ranked_cluster_data.empty:
+            cluster_ranking = ranked_cluster_data.groupby("cluster_name", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=False)
+            cluster_ranking["Kontribusi"] = cluster_ranking["value_usd"] / cluster_ranking["value_usd"].sum()
+            cluster_ranking["Nilai Ekspor"] = cluster_ranking["value_usd"].map(_usd)
+            heading = "Peringkat Klaster pada Rute Terpilih" if not route_scope.empty else "Peringkat Klaster pada Provinsi Terpilih"
+            st.subheader(heading)
+            st.dataframe(
+                cluster_ranking[["cluster_name", "Nilai Ekspor", "Kontribusi"]].rename(columns={"cluster_name": "Klaster Komoditas"}),
+                width="stretch",
+                hide_index=True,
+                column_config={"Kontribusi": st.column_config.ProgressColumn("Kontribusi", format="percent", min_value=0, max_value=1)},
+            )
         active_exporters = directory_data[
             directory_data["province"].isin(province_selection)
             & directory_data["category_list"].map(lambda items: any(item in active_clusters for item in items))
@@ -172,12 +188,12 @@ with tab_province:
             st.dataframe(by_cluster.rename_axis("Klaster Komoditas").reset_index(name="Jumlah eksportir"), width="stretch", hide_index=True)
 
 with tab_country:
-    destination_options = sorted(export_data["destination"].unique())
+    destination_options = sorted(country_data["destination"].unique())
     if not destination_options:
         st.warning("Belum ada negara tujuan pada data nilai ekspor.")
     else:
         chosen_destination = st.selectbox("Negara tujuan", destination_options, key="country_view_destination")
-        country_scope = export_data[export_data["destination"].eq(chosen_destination)]
+        country_scope = country_data[country_data["destination"].eq(chosen_destination)]
         available_provinces = [province for province in REGIONAL_PROVINCES if province in set(country_scope["province"])]
         chosen_provinces = st.multiselect(
             "Provinsi pengirim",
@@ -186,18 +202,23 @@ with tab_country:
             key=f"country_view_provinces_{chosen_destination}",
         )
         country_scope = country_scope[country_scope["province"].isin(chosen_provinces)]
+        country_route_scope = route_data[
+            route_data["destination"].eq(chosen_destination)
+            & route_data["province"].isin(chosen_provinces)
+        ]
         if country_scope.empty:
             st.warning("Tidak ada transaksi untuk negara dan provinsi yang dipilih.")
         else:
-            active_cluster_count = country_scope.loc[country_scope["value_usd"].gt(0), "cluster_name"].nunique()
             country_total = country_scope["value_usd"].sum()
             metric_col, total_col = st.columns(2)
-            metric_col.metric("Klaster komoditas aktif", f"{active_cluster_count} dari {len(EXPORT_CLUSTERS)}")
+            metric_col.metric("Provinsi pengirim", f"{country_scope['province'].nunique()}")
             total_col.metric("Nilai ekspor terpilih", _usd(country_total))
-            if active_cluster_count < len(EXPORT_CLUSTERS):
-                st.info(f"Negara tujuan ini hanya menerima ekspor dari {active_cluster_count} dari {len(EXPORT_CLUSTERS)} klaster komoditas Regional V.")
-            st.plotly_chart(cluster_revenue_ranking(country_scope), width="stretch")
-            st.plotly_chart(province_revenue_contribution(country_scope), width="stretch")
+            if not country_route_scope.empty:
+                if country_route_scope["is_estimated"].any():
+                    st.info("Estimasi segmen dihitung dari revenue aktual negara-provinsi × pangsa segmen pada provinsi tersebut. Nilai tiap segmen merupakan estimasi, bukan rincian transaksi aktual.")
+                st.plotly_chart(cluster_revenue_ranking(country_route_scope), width="stretch")
+            else:
+                st.warning("Rincian revenue per segmen untuk rute ini tidak tersedia.")
 
 with tab_summary:
     metric_col, district_col, province_col = st.columns(3)
