@@ -33,6 +33,25 @@ EXPORTER_COLORS = {
     "Multi-Sektor (2-3 Kategori)": "#4296D0",
     "Generalis / Trading House (>3 Kategori)": "#91C5E5",
 }
+CLUSTER_COLORS = {
+    "Pertanian & Perkebunan": "#2E8B57",
+    "Peternakan & Perikanan": "#1F78B4",
+    "Makanan, Minuman & Tembakau Olahan": "#D97706",
+    "Kayu, Kertas & Furnitur": "#8B5CF6",
+    "Tekstil, Garmen, Kulit & Alas Kaki": "#E11D48",
+    "Kimia, Farmasi, Plastik & Karet": "#0D9488",
+    "Logam, Perhiasan, Keramik & Kaca": "#153B5C",
+    "Mesin, Elektronik, Kendaraan & Instrumen": "#2563EB",
+    "Mineral & Energi": "#64748B",
+    "Lain-lain & Tidak Terklasifikasi": "#7C93A8",
+    "Tidak Terklasifikasi": "#94A3B8",
+}
+PROVINCE_SHORT_LABELS = {
+    "JAWA TIMUR": "Jawa Timur",
+    "BALI": "Bali",
+    "NUSA TENGGARA BARAT": "NTB",
+    "NUSA TENGGARA TIMUR": "NTT",
+}
 
 
 def _style(fig: go.Figure, height: int = 410) -> go.Figure:
@@ -152,3 +171,133 @@ def province_revenue_contribution(frame: pd.DataFrame) -> go.Figure:
     fig.update_layout(title=title, xaxis_title="Provinsi pengirim", yaxis_title="Nilai ekspor (USD)", showlegend=False, yaxis_tickprefix="USD ", yaxis_tickformat="~s")
     fig.update_traces(hovertemplate="Provinsi: %{x}<br>Revenue: USD %{y:,.0f}<extra></extra>", texttemplate="USD %{y:,.0f}", textposition="outside", cliponaxis=False)
     return _style(fig, 430)
+
+
+def regional_cluster_map(
+    summary: pd.DataFrame,
+    province_shapes: dict[str, dict[str, object]],
+    selected_provinces: list[str],
+    basis: str = "value_usd",
+) -> go.Figure:
+    """Peta Regional V bergaya Power BI yang mewarnai provinsi sesuai klaster paling dominan."""
+    fig = go.Figure()
+    all_bounds = [data["bounds"] for data in province_shapes.values()]
+    min_x = min(b[0] for b in all_bounds)
+    max_x = max(b[1] for b in all_bounds)
+    min_y = min(b[2] for b in all_bounds)
+    max_y = max(b[3] for b in all_bounds)
+    pad_x = (max_x - min_x) * 0.015
+    pad_y = (max_y - min_y) * 0.05
+
+    summary_by_prov = summary.set_index("province").to_dict("index")
+    selected_set = set(selected_provinces)
+    legend_clusters: list[str] = []
+
+    for province, shape_data in province_shapes.items():
+        info = summary_by_prov.get(province, {})
+        cluster = str(info.get("dominant_cluster", "Tidak tersedia"))
+        is_active = province in selected_set
+        fill_color = CLUSTER_COLORS.get(cluster, "#4296D0") if is_active else "#DCE6F0"
+        if is_active and cluster not in legend_clusters:
+            legend_clusters.append(cluster)
+
+        fig.add_shape(
+            type="path",
+            path=str(shape_data["path"]),
+            fillcolor=fill_color,
+            opacity=0.92 if is_active else 0.45,
+            line=dict(color="#FFFFFF", width=1.6),
+            layer="below",
+        )
+
+    for cluster in legend_clusters:
+        fig.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                marker=dict(size=12, color=CLUSTER_COLORS.get(cluster, "#4296D0"), symbol="square"),
+                name=cluster,
+                showlegend=True,
+                hoverinfo="skip",
+            )
+        )
+
+    xs, ys, labels, hovers, marker_colors = [], [], [], [], []
+    for province, shape_data in province_shapes.items():
+        cx, cy = shape_data["centroid"]
+        info = summary_by_prov.get(province, {})
+        cluster = str(info.get("dominant_cluster", "Tidak tersedia"))
+        val = float(info.get("dominant_value", 0.0))
+        share = float(info.get("share_pct", 0.0))
+        top_3 = str(info.get("top_3_summary", "-"))
+        is_active = province in selected_set
+
+        metric_line = f"Nilai Ekspor: USD {val:,.0f}" if basis == "value_usd" else f"Jumlah Eksportir: {val:,.0f}"
+        status_note = "" if is_active else "<br><i>(Tidak dipilih pada filter)</i>"
+        hover_text = (
+            f"<b>{province}</b>{status_note}<br>"
+            f"Klaster Dominan: <b>{cluster}</b><br>"
+            f"{metric_line} ({share:.1%})<br><br>"
+            f"<b>Top 3 Klaster:</b><br>{top_3}"
+        )
+        xs.append(cx)
+        ys.append(cy)
+        labels.append(PROVINCE_SHORT_LABELS.get(province, province))
+        hovers.append(hover_text)
+        marker_colors.append("#102A43" if is_active else "#94A3B8")
+
+    fig.add_trace(
+        go.Scatter(
+            x=xs,
+            y=ys,
+            mode="markers",
+            marker=dict(size=9, color=marker_colors, line=dict(color="#FFFFFF", width=1.8)),
+            hovertext=hovers,
+            hoverinfo="text",
+            showlegend=False,
+        )
+    )
+
+    for x_pos, y_pos, label in zip(xs, ys, labels):
+        fig.add_annotation(
+            x=x_pos,
+            y=y_pos,
+            text=f"<b>{label}</b>",
+            showarrow=False,
+            yshift=16,
+            font=dict(size=12, color=COLORS["ink"], family="Aptos, Segoe UI, sans-serif"),
+            bgcolor="rgba(255, 255, 255, 0.88)",
+            bordercolor="#D7E3ED",
+            borderwidth=1,
+            borderpad=3,
+        )
+
+    title_suffix = "Nilai Ekspor (USD)" if basis == "value_usd" else "Jumlah Eksportir (BPS)"
+    fig.update_layout(
+        title=f"Peta Dominasi Klaster per Provinsi · {title_suffix}",
+        height=470,
+        margin=dict(l=8, r=8, t=48, b=12),
+        font=dict(family="Aptos, Segoe UI, sans-serif", color=COLORS["ink"], size=12),
+        title_font=dict(size=16, color=COLORS["ink"]),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(234, 243, 250, 0.35)",
+        legend=dict(
+            orientation="v",
+            yanchor="middle",
+            y=0.5,
+            xanchor="left",
+            x=1.01,
+            title_text="Klaster Dominan",
+        ),
+        xaxis=dict(range=[min_x - pad_x, max_x + pad_x], visible=False, showgrid=False, zeroline=False),
+        yaxis=dict(
+            range=[max_y + pad_y, min_y - pad_y],
+            scaleanchor="x",
+            scaleratio=1,
+            visible=False,
+            showgrid=False,
+            zeroline=False,
+        ),
+    )
+    return fig

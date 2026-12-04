@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -9,6 +10,13 @@ import streamlit as st
 
 
 FILE_NAME = "Data Eksportir Wilayah Regional V Tahun 2020 (BPS).xlsx"
+SVG_MAP_FILE = "country.svg"
+PROVINCE_SVG_IDS = {
+    "IDJI": "JAWA TIMUR",
+    "IDBA": "BALI",
+    "IDNB": "NUSA TENGGARA BARAT",
+    "IDNT": "NUSA TENGGARA TIMUR",
+}
 REQUIRED_COLUMNS = [
     "company_name",
     "province",
@@ -57,6 +65,137 @@ def find_workbook() -> Path | None:
     project_dir = Path(__file__).resolve().parent
     candidates = [project_dir / "data" / FILE_NAME, project_dir / FILE_NAME]
     return next((path for path in candidates if path.is_file()), None)
+
+
+def find_svg_map() -> Path | None:
+    """Cari file peta SVG (country.svg) pada data/ atau folder proyek."""
+    project_dir = Path(__file__).resolve().parent
+    candidates = [project_dir / "data" / SVG_MAP_FILE, project_dir / SVG_MAP_FILE]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def _polygon_centroid(points: list[tuple[float, float]]) -> tuple[float, float]:
+    """Hitung pusat poligon sederhana dengan metode shoelace, fallback ke pusat bounding box."""
+    if len(points) < 3:
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        return (sum(xs) / len(xs), sum(ys) / len(ys))
+    area = 0.0
+    cx = 0.0
+    cy = 0.0
+    for index in range(len(points)):
+        x1, y1 = points[index]
+        x2, y2 = points[(index + 1) % len(points)]
+        cross = x1 * y2 - x2 * y1
+        area += cross
+        cx += (x1 + x2) * cross
+        cy += (y1 + y2) * cross
+    if abs(area) < 1e-6:
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        return ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+    factor = 1.0 / (3.0 * area)
+    return (cx * factor, cy * factor)
+
+
+def _largest_subpath_centroid(path_d: str) -> tuple[float, float]:
+    """Ambil centroid pulau terbesar dari SVG path multi-poligon."""
+    best_points: list[tuple[float, float]] = []
+    best_area = -1.0
+    for subpath in path_d.split("M"):
+        nums = [float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", subpath)]
+        if len(nums) < 4:
+            continue
+        points = list(zip(nums[0::2], nums[1::2]))
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        bbox_area = (max(xs) - min(xs)) * (max(ys) - min(ys))
+        if bbox_area > best_area:
+            best_area = bbox_area
+            best_points = points
+    if not best_points:
+        return (0.0, 0.0)
+    return _polygon_centroid(best_points)
+
+
+@st.cache_data(show_spinner=False)
+def load_province_svg_shapes(svg_path: str, modified_time: float) -> dict[str, dict[str, object]]:
+    """Ekstrak path SVG, centroid, dan batas koordinat untuk 4 provinsi Regional V."""
+    del modified_time
+    tree = ET.parse(svg_path)
+    root = tree.getroot()
+    shapes: dict[str, dict[str, object]] = {}
+    for element in root.iter():
+        if not element.tag.endswith("path"):
+            continue
+        css_class = element.attrib.get("class", "")
+        path_d = element.attrib.get("d", "")
+        if not path_d:
+            continue
+        for code, province in PROVINCE_SVG_IDS.items():
+            if f"sm_state_{code}" not in css_class:
+                continue
+            nums = [float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", path_d)]
+            xs = nums[0::2]
+            ys = nums[1::2]
+            shapes[province] = {
+                "path": path_d,
+                "centroid": _largest_subpath_centroid(path_d),
+                "bounds": (min(xs), max(xs), min(ys), max(ys)),
+            }
+            break
+    return shapes
+
+
+def summarize_dominant_clusters(
+    cluster_frame: pd.DataFrame,
+    directory_frame: pd.DataFrame,
+    basis: str = "value_usd",
+) -> pd.DataFrame:
+    """Rangkum klaster paling dominan di setiap provinsi berdasarkan nilai ekspor atau jumlah eksportir."""
+    if basis == "exporter_count":
+        exploded = directory_frame[["province", "category_list"]].explode("category_list")
+        exploded = exploded.rename(columns={"category_list": "cluster_name"})
+        grouped = (
+            exploded.groupby(["province", "cluster_name"], as_index=False)
+            .size()
+            .rename(columns={"size": "metric_value"})
+        )
+    else:
+        grouped = (
+            cluster_frame.groupby(["province", "cluster_name"], as_index=False)["value_usd"]
+            .sum()
+            .rename(columns={"value_usd": "metric_value"})
+        )
+
+    rows = []
+    for province in REGIONAL_PROVINCES:
+        prov_rows = grouped[grouped["province"].eq(province)].sort_values("metric_value", ascending=False)
+        if prov_rows.empty:
+            rows.append({
+                "province": province,
+                "dominant_cluster": "Tidak tersedia",
+                "dominant_value": 0.0,
+                "total_value": 0.0,
+                "share_pct": 0.0,
+                "top_3_summary": "Tidak ada data",
+            })
+            continue
+        total_value = float(prov_rows["metric_value"].sum())
+        top = prov_rows.iloc[0]
+        top_3_lines = []
+        for rank, (_, item) in enumerate(prov_rows.head(3).iterrows(), start=1):
+            share = (float(item["metric_value"]) / total_value * 100) if total_value else 0.0
+            top_3_lines.append(f"{rank}. {item['cluster_name']} ({share:.1f}%)")
+        rows.append({
+            "province": province,
+            "dominant_cluster": str(top["cluster_name"]),
+            "dominant_value": float(top["metric_value"]),
+            "total_value": total_value,
+            "share_pct": (float(top["metric_value"]) / total_value) if total_value else 0.0,
+            "top_3_summary": "<br>".join(top_3_lines),
+        })
+    return pd.DataFrame(rows)
 
 
 def find_export_files() -> list[Path]:

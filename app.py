@@ -14,15 +14,19 @@ from charts import (
     destination_revenue,
     exporter_type_by_province,
     province_sector_mix,
+    regional_cluster_map,
     top_districts,
 )
 from data_loader import (
     EXPORT_CLUSTERS,
     REGIONAL_PROVINCES,
     find_export_files,
+    find_svg_map,
     find_workbook,
     load_data,
     load_export_data,
+    load_province_svg_shapes,
+    summarize_dominant_clusters,
 )
 
 
@@ -108,6 +112,13 @@ except Exception as error:
     st.error(f"Data nilai ekspor gagal disiapkan: {error}")
     st.stop()
 
+svg_map_path = find_svg_map()
+province_shapes = (
+    load_province_svg_shapes(str(svg_map_path), svg_map_path.stat().st_mtime)
+    if svg_map_path is not None
+    else {}
+)
+
 st.title("Dashboard Eksportir & Nilai Ekspor")
 st.caption("Direktori BPS 2020 · Jawa Timur · Bali · Nusa Tenggara Barat · Nusa Tenggara Timur")
 if is_estimated:
@@ -143,6 +154,37 @@ with tab_province:
     route_scope = route_data[route_data["province"].isin(province_selection)]
     if destination_selection and not route_scope.empty:
         route_scope = route_scope[route_scope["destination"].isin(destination_selection)]
+
+    if province_shapes:
+        map_header_col, map_toggle_col = st.columns([1.4, 1])
+        with map_header_col:
+            st.subheader("Peta Dominasi Klaster Regional V")
+        with map_toggle_col:
+            map_basis_label = st.radio(
+                "Dasar dominasi klaster",
+                ["Nilai Ekspor (USD)", "Jumlah Eksportir (BPS)"],
+                horizontal=True,
+                key="province_map_basis",
+            )
+        map_basis = "value_usd" if map_basis_label == "Nilai Ekspor (USD)" else "exporter_count"
+        map_cluster_source = (
+            route_data[route_data["destination"].isin(destination_selection)]
+            if destination_selection and not route_data.empty
+            else cluster_data
+        )
+        map_summary = summarize_dominant_clusters(map_cluster_source, directory_data, basis=map_basis)
+        st.plotly_chart(
+            regional_cluster_map(map_summary, province_shapes, province_selection, basis=map_basis),
+            width="stretch",
+        )
+        card_cols = st.columns(len(REGIONAL_PROVINCES))
+        for col, (_, row) in zip(card_cols, map_summary.iterrows()):
+            value_label = _usd(row["dominant_value"]) if map_basis == "value_usd" else f"{int(row['dominant_value']):,} eksportir"
+            col.metric(
+                row["province"],
+                row["dominant_cluster"],
+                f"{value_label} ({row['share_pct']:.1%})",
+            )
 
     if province_revenue.empty:
         st.warning("Tidak ada transaksi ekspor untuk kombinasi provinsi dan negara tujuan ini.")
