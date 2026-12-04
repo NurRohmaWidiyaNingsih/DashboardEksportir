@@ -53,9 +53,9 @@ def _style(fig: go.Figure, height: int = 410) -> go.Figure:
 def category_donut(frame: pd.DataFrame) -> go.Figure:
     counts = frame.explode("category_list")["category_list"].value_counts().rename_axis("Kategori").reset_index(name="Jumlah eksportir")
     fig = px.pie(counts, names="Kategori", values="Jumlah eksportir", hole=0.58, color_discrete_sequence=BLUE_SEQUENCE)
-    fig.update_traces(hovertemplate="%{label}<br>Eksportir terkait: %{value}<br>Proporsi: %{percent}<extra></extra>", textposition="inside", texttemplate="%{value:,.0f}<br>%{percent}", insidetextfont=dict(color="white", size=11))
+    fig.update_traces(hovertemplate="%{label}<br>Eksportir terkait: %{value}<br>Proporsi: %{percent}<extra></extra>", textposition="inside", texttemplate="%{percent}", insidetextfont=dict(color="white", size=15))
     fig.update_layout(title="Komposisi Komoditas", legend=dict(orientation="h", y=-0.15))
-    return _style(fig)
+    return _style(fig, 560)
 
 
 def top_districts(frame: pd.DataFrame) -> go.Figure:
@@ -116,9 +116,9 @@ def contact_completeness(frame: pd.DataFrame) -> go.Figure:
 def cluster_revenue_donut(frame: pd.DataFrame) -> go.Figure:
     revenue = frame.groupby("cluster_name", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=False)
     fig = px.pie(revenue, names="cluster_name", values="value_usd", hole=0.56, color_discrete_sequence=BLUE_SEQUENCE)
-    fig.update_traces(hovertemplate="Klaster: %{label}<br>Revenue: USD %{value:,.0f}<br>Kontribusi: %{percent}<extra></extra>", textposition="inside", texttemplate="USD %{value:,.0f}<br>%{percent}", insidetextfont=dict(color="white", size=10))
+    fig.update_traces(hovertemplate="Klaster: %{label}<br>Revenue: USD %{value:,.0f}<br>Kontribusi: %{percent}<extra></extra>", textposition="inside", texttemplate="%{percent}", insidetextfont=dict(color="white", size=15))
     fig.update_layout(title="Kontribusi Revenue per Klaster", legend=dict(orientation="h", y=-0.2))
-    return _style(fig, 450)
+    return _style(fig, 560)
 
 
 def destination_revenue(frame: pd.DataFrame) -> go.Figure:
