@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from itertools import combinations
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+
+
+COLORS = {
+    "navy": "#153B5C",
+    "deep": "#1B5685",
+    "blue": "#2878B8",
+    "azure": "#4296D0",
+    "sky": "#69B2E2",
+    "ice": "#9CCDEA",
+    "pale": "#D5EAF7",
+    "ink": "#142B45",
+    "muted": "#647B91",
+}
+BLUE_SEQUENCE = [
+    COLORS["navy"], COLORS["deep"], COLORS["blue"], COLORS["azure"],
+    COLORS["sky"], COLORS["ice"], "#5C79A6", "#779BC0", "#A4B8D0", "#C2D3E2",
+]
+PROVINCE_COLORS = {
+    "JAWA TIMUR": "#153B5C",
+    "BALI": "#2878B8",
+    "NUSA TENGGARA BARAT": "#4296D0",
+    "NUSA TENGGARA TIMUR": "#78B8E1",
+}
+EXPORTER_COLORS = {
+    "Spesialis (1 Kategori)": "#1B5685",
+    "Multi-Sektor (2-3 Kategori)": "#4296D0",
+    "Generalis / Trading House (>3 Kategori)": "#91C5E5",
+}
+
+
+def _style(fig: go.Figure, height: int = 410) -> go.Figure:
+    fig.update_layout(
+        height=height,
+        margin=dict(l=12, r=16, t=48, b=16),
+        font=dict(family="Aptos, Segoe UI, sans-serif", color=COLORS["ink"], size=12),
+        title_font=dict(size=16, color=COLORS["ink"]),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        legend_title_text="",
+    )
+    fig.update_xaxes(showgrid=True, gridcolor="#E4ECF3", zeroline=False)
+    fig.update_yaxes(showgrid=False, zeroline=False)
+    return fig
+
+
+def category_donut(frame: pd.DataFrame) -> go.Figure:
+    counts = frame.explode("category_list")["category_list"].value_counts().rename_axis("Kategori").reset_index(name="Jumlah eksportir")
+    fig = px.pie(counts, names="Kategori", values="Jumlah eksportir", hole=0.58, color_discrete_sequence=BLUE_SEQUENCE)
+    fig.update_traces(hovertemplate="%{label}<br>Eksportir terkait: %{value}<br>Proporsi: %{percent}<extra></extra>", textposition="inside", texttemplate="%{value:,.0f}<br>%{percent}", insidetextfont=dict(color="white", size=11))
+    fig.update_layout(title="Komposisi Komoditas", legend=dict(orientation="h", y=-0.15))
+    return _style(fig)
+
+
+def top_districts(frame: pd.DataFrame) -> go.Figure:
+    counts = frame.groupby(["kabupaten_kota", "province"], as_index=False).size().rename(columns={"size": "Jumlah eksportir"})
+    counts = counts.nlargest(15, "Jumlah eksportir").sort_values("Jumlah eksportir")
+    fig = px.bar(counts, x="Jumlah eksportir", y="kabupaten_kota", color="province", orientation="h", color_discrete_map=PROVINCE_COLORS, hover_data={"province": True, "Jumlah eksportir": True})
+    fig.update_layout(title="15 Kabupaten/Kota dengan Eksportir Terbanyak", yaxis_title="Kabupaten/Kota", xaxis_title="Jumlah eksportir", legend_title="Provinsi")
+    fig.update_traces(hovertemplate="%{y}<br>Provinsi: %{fullData.name}<br>Eksportir: %{x}<extra></extra>", texttemplate="%{x:,.0f}", textposition="outside", cliponaxis=False)
+    return _style(fig, 500)
+
+
+def province_sector_mix(frame: pd.DataFrame) -> go.Figure:
+    exploded = frame[["province", "category_list"]].explode("category_list")
+    counts = exploded.groupby(["province", "category_list"], as_index=False).size().rename(columns={"size": "Jumlah"})
+    fig = px.bar(counts, x="province", y="Jumlah", color="category_list", barmode="stack", color_discrete_sequence=BLUE_SEQUENCE)
+    fig.update_layout(title="Komposisi Sektor per Provinsi (100%)", barnorm="percent", xaxis_title="Provinsi", yaxis_title="Persentase", yaxis_ticksuffix="%", legend_title="Kategori", legend=dict(orientation="h", y=-0.35))
+    fig.update_traces(hovertemplate="Provinsi: %{x}<br>Kategori: %{fullData.name}<br>Proporsi: %{y:.1f}%<extra></extra>", texttemplate="%{y:.0f}%", textposition="inside", insidetextfont=dict(color="white", size=10))
+    return _style(fig, 510)
+
+
+def cooccurrence_heatmap(frame: pd.DataFrame) -> go.Figure:
+    categories = sorted({category for items in frame["category_list"] for category in items})
+    matrix = pd.DataFrame(0, index=categories, columns=categories, dtype=int)
+    for items in frame["category_list"]:
+        unique_items = sorted(set(items))
+        for left, right in combinations(unique_items, 2):
+            matrix.loc[left, right] += 1
+            matrix.loc[right, left] += 1
+        for category in unique_items:
+            matrix.loc[category, category] += 1
+    fig = go.Figure(go.Heatmap(z=matrix.values, x=matrix.columns, y=matrix.index, text=matrix.values, texttemplate="%{text}", textfont=dict(size=10, color=COLORS["ink"]), colorscale=[[0, "#F2F6FA"], [0.35, COLORS["sky"]], [1, COLORS["navy"]]], hovertemplate="Kategori 1: %{y}<br>Kategori 2: %{x}<br>Jumlah perusahaan bersama: %{z}<extra></extra>", colorbar=dict(title="Jumlah")))
+    fig.update_layout(title="Ko-okurensi Kategori Komoditas", xaxis_title="Kategori", yaxis_title="Kategori", xaxis_tickangle=-35, height=max(470, min(740, 34 * len(categories) + 180)))
+    return _style(fig, fig.layout.height)
+
+
+def exporter_type_by_province(frame: pd.DataFrame) -> go.Figure:
+    counts = frame.groupby(["province", "exporter_type"], as_index=False, observed=False).size().rename(columns={"size": "Jumlah eksportir"})
+    fig = px.bar(counts, x="province", y="Jumlah eksportir", color="exporter_type", barmode="group", color_discrete_map=EXPORTER_COLORS, category_orders={"exporter_type": list(EXPORTER_COLORS)})
+    fig.update_layout(title="Spesialis dan Generalis per Provinsi", xaxis_title="Provinsi", yaxis_title="Jumlah eksportir", legend_title="Tipe eksportir", legend=dict(orientation="h", y=-0.25))
+    fig.update_traces(hovertemplate="Provinsi: %{x}<br>Tipe: %{fullData.name}<br>Eksportir: %{y}<extra></extra>", texttemplate="%{y:,.0f}", textposition="outside", cliponaxis=False)
+    return _style(fig, 470)
+
+
+def contact_completeness(frame: pd.DataFrame) -> go.Figure:
+    fields = {"telp": "Telepon", "fax": "Fax", "email": "Email", "website": "Website", "Verifikasi": "Verifikasi"}
+    rows = []
+    for province, group in frame.groupby("province"):
+        for column, label in fields.items():
+            present = group[column].astype("string").fillna("").str.strip().ne("").sum()
+            rows.append({"Provinsi": province, "Kolom": label, "Kelengkapan": 100 * present / len(group) if len(group) else 0})
+    completeness = pd.DataFrame(rows)
+    fig = px.bar(completeness, x="Provinsi", y="Kelengkapan", color="Kolom", barmode="group", color_discrete_sequence=BLUE_SEQUENCE)
+    fig.update_layout(title="Kelengkapan Data Kontak per Provinsi", xaxis_title="Provinsi", yaxis_title="Baris terisi", yaxis_ticksuffix="%", legend_title="Kolom", legend=dict(orientation="h", y=-0.25))
+    fig.update_traces(hovertemplate="Provinsi: %{x}<br>Kolom: %{fullData.name}<br>Kelengkapan: %{y:.1f}%<extra></extra>", texttemplate="%{y:.0f}%", textposition="outside", cliponaxis=False)
+    return _style(fig, 470)
+
+
+def cluster_revenue_donut(frame: pd.DataFrame) -> go.Figure:
+    revenue = frame.groupby("cluster_name", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=False)
+    fig = px.pie(revenue, names="cluster_name", values="value_usd", hole=0.56, color_discrete_sequence=BLUE_SEQUENCE)
+    fig.update_traces(hovertemplate="Klaster: %{label}<br>Revenue: USD %{value:,.0f}<br>Kontribusi: %{percent}<extra></extra>", textposition="inside", texttemplate="USD %{value:,.0f}<br>%{percent}", insidetextfont=dict(color="white", size=10))
+    fig.update_layout(title="Kontribusi Revenue per Klaster", legend=dict(orientation="h", y=-0.2))
+    return _style(fig, 450)
+
+
+def destination_revenue(frame: pd.DataFrame) -> go.Figure:
+    revenue = frame.groupby("destination", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=True)
+    fig = px.bar(revenue, x="value_usd", y="destination", orientation="h", color="value_usd", color_continuous_scale=["#D5EAF7", COLORS["blue"], COLORS["navy"]])
+    fig.update_layout(title="Peringkat Negara Tujuan", xaxis_title="Nilai ekspor (USD)", yaxis_title="Negara tujuan", coloraxis_showscale=False, xaxis_tickprefix="USD ", xaxis_tickformat="~s")
+    fig.update_traces(hovertemplate="Negara: %{y}<br>Revenue: USD %{x:,.0f}<extra></extra>", texttemplate="USD %{x:,.0f}", textposition="outside", cliponaxis=False)
+    return _style(fig, max(400, min(620, 34 * len(revenue) + 110)))
+
+
+def cluster_revenue_ranking(frame: pd.DataFrame) -> go.Figure:
+    revenue = frame.groupby("cluster_name", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=True)
+    fig = px.bar(revenue, x="value_usd", y="cluster_name", orientation="h", color="value_usd", color_continuous_scale=["#D5EAF7", COLORS["blue"], COLORS["navy"]])
+    fig.update_layout(title="Estimasi Ekspor per Klaster", xaxis_title="Nilai ekspor (USD)", yaxis_title="Klaster komoditas", coloraxis_showscale=False, xaxis_tickprefix="USD ", xaxis_tickformat="~s")
+    fig.update_traces(hovertemplate="Klaster: %{y}<br>Revenue: USD %{x:,.0f}<extra></extra>", texttemplate="USD %{x:,.0f}", textposition="outside", cliponaxis=False)
+    return _style(fig, max(410, min(650, 38 * len(revenue) + 130)))
+
+
+def province_revenue_contribution(frame: pd.DataFrame) -> go.Figure:
+    revenue = frame.groupby("province", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=False)
+    fig = px.bar(revenue, x="province", y="value_usd", color="province", color_discrete_map=PROVINCE_COLORS)
+    fig.update_layout(title="Kontribusi Provinsi Pengirim", xaxis_title="Provinsi", yaxis_title="Nilai ekspor (USD)", showlegend=False, yaxis_tickprefix="USD ", yaxis_tickformat="~s")
+    fig.update_traces(hovertemplate="Provinsi: %{x}<br>Revenue: USD %{y:,.0f}<extra></extra>", texttemplate="USD %{y:,.0f}", textposition="outside", cliponaxis=False)
+    return _style(fig, 430)
