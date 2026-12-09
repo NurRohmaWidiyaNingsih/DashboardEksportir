@@ -301,3 +301,132 @@ def regional_cluster_map(
         ),
     )
     return fig
+
+
+
+def province_city_cluster_map(
+    city_summary: pd.DataFrame,
+    city_shapes: dict[str, dict[str, object]],
+    province: str,
+    title_prefix: str = "Domestik",
+    unit_label: str = "perusahaan",
+) -> go.Figure:
+    """Peta kabupaten/kota pada satu provinsi yang mewarnai wilayah sesuai klaster dominan."""
+    fig = go.Figure()
+    if not city_shapes:
+        fig.update_layout(title=f"{title_prefix} - Peta Dominasi Klaster · {PROVINCE_SHORT_LABELS.get(province, province)}")
+        return _style(fig, 480)
+
+    all_bounds = [data["bounds"] for data in city_shapes.values()]
+    min_x = min(b[0] for b in all_bounds)
+    max_x = max(b[1] for b in all_bounds)
+    min_y = min(b[2] for b in all_bounds)
+    max_y = max(b[3] for b in all_bounds)
+    pad_x = (max_x - min_x) * 0.03
+    pad_y = (max_y - min_y) * 0.04
+
+    summary_by_city = city_summary.set_index("kabupaten_kota").to_dict("index") if not city_summary.empty else {}
+    legend_clusters: list[str] = []
+
+    for city, shape_data in city_shapes.items():
+        info = summary_by_city.get(city)
+        has_data = info is not None
+        cluster = str(info.get("dominant_cluster", "Tidak ada data")) if info else "Tidak ada data"
+        fill_color = CLUSTER_COLORS.get(cluster, "#4296D0") if has_data else "#DCE6F0"
+        if has_data and cluster not in legend_clusters:
+            legend_clusters.append(cluster)
+
+        fig.add_shape(
+            type="path",
+            path=str(shape_data["path"]),
+            fillcolor=fill_color,
+            opacity=0.92 if has_data else 0.55,
+            line=dict(color="#FFFFFF", width=1.1),
+            layer="below",
+        )
+
+    for cluster in legend_clusters:
+        fig.add_trace(
+            go.Scatter(
+                x=[None],
+                y=[None],
+                mode="markers",
+                marker=dict(size=12, color=CLUSTER_COLORS.get(cluster, "#4296D0"), symbol="square"),
+                name=cluster,
+                showlegend=True,
+                hoverinfo="skip",
+            )
+        )
+
+    xs, ys, hovers, marker_colors = [], [], [], []
+    for city, shape_data in city_shapes.items():
+        cx, cy = shape_data["centroid"]
+        info = summary_by_city.get(city)
+        if info:
+            cluster = str(info["dominant_cluster"])
+            dom_count = int(info["dominant_count"])
+            total = int(info["total_companies"])
+            share = float(info["share_pct"])
+            top_3 = str(info["top_3_summary"])
+            mitra_line = ""
+            if "partnered_count" in info and pd.notna(info["partnered_count"]):
+                partnered = int(info["partnered_count"])
+                non_partnered = int(info["non_partnered_count"])
+                mitra_line = f"<br>Mitra: {partnered:,} · Non-Mitra: {non_partnered:,}"
+            hover_text = (
+                f"<b>{city}</b><br>"
+                f"Klaster Dominan: <b>{cluster}</b><br>"
+                f"Jumlah: {dom_count:,} dari {total:,} {unit_label} ({share:.1%})"
+                f"{mitra_line}<br><br>"
+                f"<b>Top 3 Klaster:</b><br>{top_3}"
+            )
+            marker_color = "#102A43"
+        else:
+            hover_text = f"<b>{city}</b><br><i>Tidak ada data {unit_label}</i>"
+            marker_color = "#94A3B8"
+
+        xs.append(cx)
+        ys.append(cy)
+        hovers.append(hover_text)
+        marker_colors.append(marker_color)
+
+    fig.add_trace(
+        go.Scatter(
+            x=xs,
+            y=ys,
+            mode="markers",
+            marker=dict(size=7, color=marker_colors, line=dict(color="#FFFFFF", width=1.4)),
+            hovertext=hovers,
+            hoverinfo="text",
+            showlegend=False,
+        )
+    )
+
+    province_label = PROVINCE_SHORT_LABELS.get(province, province)
+    fig.update_layout(
+        title=f"{title_prefix} - Peta Dominasi Klaster per Kabupaten/Kota · {province_label}",
+        height=500,
+        margin=dict(l=8, r=8, t=48, b=12),
+        font=dict(family="Aptos, Segoe UI, sans-serif", color=COLORS["ink"], size=12),
+        title_font=dict(size=16, color=COLORS["ink"]),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(234, 243, 250, 0.35)",
+        legend=dict(
+            orientation="v",
+            yanchor="middle",
+            y=0.5,
+            xanchor="left",
+            x=1.01,
+            title_text="Klaster Dominan",
+        ),
+        xaxis=dict(range=[min_x - pad_x, max_x + pad_x], visible=False, showgrid=False, zeroline=False),
+        yaxis=dict(
+            range=[max_y + pad_y, min_y - pad_y],
+            scaleanchor="x",
+            scaleratio=1,
+            visible=False,
+            showgrid=False,
+            zeroline=False,
+        ),
+    )
+    return fig

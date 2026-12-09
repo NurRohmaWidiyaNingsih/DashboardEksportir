@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-from io import BytesIO
-
 import pandas as pd
 import streamlit as st
 
 from charts import (
+    PROVINCE_SHORT_LABELS,
     category_donut,
     cluster_revenue_donut,
     cluster_revenue_ranking,
-    cooccurrence_heatmap,
-    contact_completeness,
     destination_revenue,
     exporter_type_by_province,
+    province_city_cluster_map,
     province_sector_mix,
     regional_cluster_map,
     top_districts,
@@ -20,17 +18,23 @@ from charts import (
 from data_loader import (
     EXPORT_CLUSTERS,
     REGIONAL_PROVINCES,
+    find_domestic_workbook,
     find_export_files,
+    find_province_svg_map,
     find_svg_map,
     find_workbook,
+    load_city_svg_shapes,
     load_data,
+    load_domestic_data,
     load_export_data,
     load_province_svg_shapes,
+    summarize_domestic_city_clusters,
     summarize_dominant_clusters,
+    summarize_export_city_clusters,
 )
 
 
-st.set_page_config(page_title="Dashboard Eksportir & Nilai Ekspor Regional V", layout="wide")
+st.set_page_config(page_title="Dashboard Ekspor & Domestik", layout="wide")
 st.markdown(
     """
     <style>
@@ -66,13 +70,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
-
-def _export_xlsx(frame: pd.DataFrame) -> bytes:
-    output = BytesIO()
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        frame.to_excel(writer, index=False, sheet_name="Direktori Eksportir")
-    return output.getvalue()
 
 
 def _cluster_counts(data: pd.DataFrame) -> tuple[tuple[str, str, int], ...]:
@@ -119,15 +116,15 @@ province_shapes = (
     else {}
 )
 
-st.title("Dashboard Eksportir & Nilai Ekspor")
-st.caption("Direktori BPS 2020 · Jawa Timur · Bali · Nusa Tenggara Barat · Nusa Tenggara Timur")
+st.title("Dashboard Ekspor & Domestik")
+st.caption("Direktori BPS 2020 & Data Domestik · Jawa Timur · Bali · Nusa Tenggara Barat · Nusa Tenggara Timur")
 if is_estimated:
     st.warning(f"Sumber nilai ekspor: {export_source}. Angka ini hanya untuk demonstrasi analitik, bukan statistik/revenue aktual. Tambahkan file transaksi lokal untuk menggantinya.")
 else:
     st.success(f"Sumber nilai ekspor: {export_source} · {country_data['destination'].nunique():,} negara tujuan")
 
-tab_province, tab_country, tab_summary, tab_directory, tab_audit = st.tabs(
-    ["View Provinsi", "View Negara", "Ringkasan Direktori", "Direktori & Prospek", "Audit Kualitas"]
+tab_province, tab_country, tab_summary, tab_domestic = st.tabs(
+    ["Ekspor - View Provinsi", "Ekspor - View Negara", "Ekspor - Ringkasan Direktori", "Domestik - Data Domestik"]
 )
 
 with tab_province:
@@ -156,41 +153,83 @@ with tab_province:
         route_scope = route_scope[route_scope["destination"].isin(destination_selection)]
 
     if province_shapes:
-        map_header_col, map_toggle_col = st.columns([1.4, 1])
+        map_header_col, map_level_col, map_toggle_col = st.columns([1.2, 0.9, 1.1])
         with map_header_col:
-            st.subheader("Peta Dominasi Klaster Regional V")
-        with map_toggle_col:
-            map_basis_label = st.radio(
-                "Dasar dominasi klaster",
-                ["Nilai Ekspor (USD)", "Jumlah Eksportir (BPS)"],
+            st.subheader("Ekspor - Peta Dominasi Klaster Regional V")
+        with map_level_col:
+            map_level = st.radio(
+                "Tingkat peta",
+                ["Per Provinsi", "Per Kabupaten/Kota"],
                 horizontal=True,
-                key="province_map_basis",
+                key="province_map_level",
             )
-        map_basis = "value_usd" if map_basis_label == "Nilai Ekspor (USD)" else "exporter_count"
-        map_cluster_source = (
-            route_data[route_data["destination"].isin(destination_selection)]
-            if destination_selection and not route_data.empty
-            else cluster_data
-        )
-        map_summary = summarize_dominant_clusters(map_cluster_source, directory_data, basis=map_basis)
-        st.plotly_chart(
-            regional_cluster_map(map_summary, province_shapes, province_selection, basis=map_basis),
-            width="stretch",
-        )
-        card_cols = st.columns(len(REGIONAL_PROVINCES))
-        for col, (_, row) in zip(card_cols, map_summary.iterrows()):
-            value_label = _usd(row["dominant_value"]) if map_basis == "value_usd" else f"{int(row['dominant_value']):,} eksportir"
-            col.metric(
-                row["province"],
-                row["dominant_cluster"],
-                f"{value_label} ({row['share_pct']:.1%})",
+        if map_level == "Per Provinsi":
+            with map_toggle_col:
+                map_basis_label = st.radio(
+                    "Dasar dominasi klaster",
+                    ["Nilai Ekspor (USD)", "Jumlah Eksportir (BPS)"],
+                    horizontal=True,
+                    key="province_map_basis",
+                )
+            map_basis = "value_usd" if map_basis_label == "Nilai Ekspor (USD)" else "exporter_count"
+            map_cluster_source = (
+                route_data[route_data["destination"].isin(destination_selection)]
+                if destination_selection and not route_data.empty
+                else cluster_data
             )
+            map_summary = summarize_dominant_clusters(map_cluster_source, directory_data, basis=map_basis)
+            st.plotly_chart(
+                regional_cluster_map(map_summary, province_shapes, province_selection, basis=map_basis),
+                width="stretch",
+            )
+            card_cols = st.columns(len(REGIONAL_PROVINCES))
+            for col, (_, row) in zip(card_cols, map_summary.iterrows()):
+                value_label = _usd(row["dominant_value"]) if map_basis == "value_usd" else f"{int(row['dominant_value']):,} eksportir"
+                col.metric(
+                    row["province"],
+                    row["dominant_cluster"],
+                    f"{value_label} ({row['share_pct']:.1%})",
+                )
+        else:
+            with map_toggle_col:
+                selected_export_city_province = st.radio(
+                    "Pilih Provinsi (Peta Kota)",
+                    REGIONAL_PROVINCES,
+                    format_func=lambda province: PROVINCE_SHORT_LABELS.get(province, province),
+                    horizontal=True,
+                    key="export_city_map_province",
+                )
+            st.info("Dominasi klaster per kabupaten/kota dihitung berdasarkan jumlah eksportir pada Direktori BPS 2020.")
+            export_svg_path = find_province_svg_map(selected_export_city_province)
+            if export_svg_path is not None:
+                export_city_shapes = load_city_svg_shapes(
+                    str(export_svg_path),
+                    export_svg_path.stat().st_mtime,
+                    selected_export_city_province,
+                )
+                export_city_summary = summarize_export_city_clusters(
+                    directory_data,
+                    selected_export_city_province,
+                    list(export_city_shapes.keys()),
+                )
+                st.plotly_chart(
+                    province_city_cluster_map(
+                        export_city_summary,
+                        export_city_shapes,
+                        selected_export_city_province,
+                        title_prefix="Ekspor",
+                        unit_label="eksportir",
+                    ),
+                    width="stretch",
+                )
+            else:
+                st.warning(f"File peta SVG untuk {PROVINCE_SHORT_LABELS.get(selected_export_city_province, selected_export_city_province)} tidak ditemukan.")
 
     if province_revenue.empty:
         st.warning("Tidak ada transaksi ekspor untuk kombinasi provinsi dan negara tujuan ini.")
     else:
         total_revenue = province_revenue["value_usd"].sum()
-        st.metric("Total nilai ekspor pada pilihan", _usd(total_revenue), f"{province_revenue['destination'].nunique()} negara tujuan")
+        st.metric("Ekspor - Total nilai ekspor pada pilihan", _usd(total_revenue), f"{province_revenue['destination'].nunique()} negara tujuan")
         chart_col, ranking_col = st.columns([1, 1.15])
         with chart_col:
             if not route_scope.empty:
@@ -253,8 +292,8 @@ with tab_country:
         else:
             country_total = country_scope["value_usd"].sum()
             metric_col, total_col = st.columns(2)
-            metric_col.metric("Provinsi pengirim", f"{country_scope['province'].nunique()}")
-            total_col.metric("Nilai ekspor terpilih", _usd(country_total))
+            metric_col.metric("Ekspor - Provinsi pengirim", f"{country_scope['province'].nunique()}")
+            total_col.metric("Ekspor - Nilai ekspor terpilih", _usd(country_total))
             if not country_route_scope.empty:
                 if country_route_scope["is_estimated"].any():
                     st.info("Estimasi segmen dihitung dari revenue aktual negara-provinsi × pangsa segmen pada provinsi tersebut. Nilai tiap segmen merupakan estimasi, bukan rincian transaksi aktual.")
@@ -264,9 +303,9 @@ with tab_country:
 
 with tab_summary:
     metric_col, district_col, province_col = st.columns(3)
-    metric_col.metric("Total Eksportir BPS", f"{len(directory_data):,}", f"{directory_data['kabupaten_kota'].nunique()} kabupaten/kota")
-    district_col.metric("Provinsi tercakup", f"{directory_data['province'].nunique()}")
-    province_col.metric("Klaster BPS utama", f"{len(EXPORT_CLUSTERS)}")
+    metric_col.metric("Ekspor - Total Eksportir BPS", f"{len(directory_data):,}", f"{directory_data['kabupaten_kota'].nunique()} kabupaten/kota")
+    district_col.metric("Ekspor - Provinsi tercakup", f"{directory_data['province'].nunique()}")
+    province_col.metric("Ekspor - Klaster BPS utama", f"{len(EXPORT_CLUSTERS)}")
     left, right = st.columns([1.2, 1])
     with left:
         st.plotly_chart(top_districts(directory_data), width="stretch")
@@ -275,75 +314,73 @@ with tab_summary:
     st.plotly_chart(province_sector_mix(directory_data), width="stretch")
     st.plotly_chart(exporter_type_by_province(directory_data), width="stretch")
 
-with tab_directory:
-    st.subheader("Pencarian Prospek B2B")
-    filter_col, district_col, category_col, type_col = st.columns([1, 1, 1.2, 1.2])
-    with filter_col:
-        directory_provinces = st.multiselect("Provinsi", REGIONAL_PROVINCES, default=REGIONAL_PROVINCES, key="directory_provinces")
-    district_options = sorted(directory_data.loc[directory_data["province"].isin(directory_provinces), "kabupaten_kota"].unique())
-    with district_col:
-        directory_districts = st.multiselect("Kabupaten/Kota", district_options, key="directory_districts")
-    categories = sorted({category for items in directory_data["category_list"] for category in items})
-    with category_col:
-        directory_categories = st.multiselect("Kategori Komoditas", categories, key="directory_categories")
-    exporter_types = ["Spesialis (1 Kategori)", "Multi-Sektor (2-3 Kategori)", "Generalis / Trading House (>3 Kategori)"]
-    with type_col:
-        directory_types = st.multiselect("Tipe Eksportir", exporter_types, default=exporter_types, key="directory_types")
-    option_col, search_col = st.columns([1, 3])
-    with option_col:
-        hide_duplicates = st.toggle("Sembunyikan Indikasi Duplikat", value=True)
-    with search_col:
-        keyword = st.text_input("Cari nama, alamat, atau kategori", placeholder="Contoh: Kawasan Industri, Ngoro, Seafood")
+with tab_domestic:
+    domestic_path = find_domestic_workbook()
+    if domestic_path is None:
+        st.warning("File data domestik (`all_ekstrak_labeled_dedup.xlsx`) tidak ditemukan di folder `data/` atau folder utama proyek.")
+    else:
+        try:
+            domestic_data = load_domestic_data(str(domestic_path), domestic_path.stat().st_mtime)
+        except Exception as error:
+            st.error(f"Data domestik gagal dimuat: {error}")
+            domestic_data = pd.DataFrame()
 
-    leads = directory_data[directory_data["province"].isin(directory_provinces)].copy()
-    if directory_districts:
-        leads = leads[leads["kabupaten_kota"].isin(directory_districts)]
-    if directory_categories:
-        leads = leads[leads["category_list"].map(lambda items: any(item in directory_categories for item in items))]
-    leads = leads[leads["exporter_type"].isin(directory_types)] if directory_types else leads.iloc[0:0]
-    if hide_duplicates:
-        leads = leads[~leads["is_potential_duplicate"]]
-    if keyword.strip():
-        searchable = leads[["company_name", "address", "Kategori"]].fillna("").astype(str).agg(" ".join, axis=1)
-        leads = leads[searchable.str.contains(keyword.strip(), case=False, regex=False)]
+        if not domestic_data.empty:
+            selected_domestic_province = st.radio(
+                "Pilih Provinsi",
+                REGIONAL_PROVINCES,
+                format_func=lambda province: PROVINCE_SHORT_LABELS.get(province, province),
+                horizontal=True,
+                key="domestic_province_selector",
+            )
+            province_domestic = domestic_data[domestic_data["province"].eq(selected_domestic_province)]
+            total_domestic = len(province_domestic)
+            partnered_total = int(province_domestic["is_partnered"].sum())
+            non_partnered_total = total_domestic - partnered_total
+            partnered_share = (partnered_total / total_domestic) if total_domestic else 0.0
+            non_partnered_share = (non_partnered_total / total_domestic) if total_domestic else 0.0
 
-    lead_columns = ["company_name", "province", "kabupaten_kota", "Kategori", "telp", "email", "website", "address"]
-    st.caption(f"{len(leads):,} prospek ditemukan")
-    st.dataframe(
-        leads[lead_columns],
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "company_name": st.column_config.TextColumn("Perusahaan", width="medium"),
-            "province": st.column_config.TextColumn("Provinsi", width="medium"),
-            "kabupaten_kota": st.column_config.TextColumn("Kabupaten/Kota", width="medium"),
-            "Kategori": st.column_config.TextColumn("Kategori", width="large"),
-            "telp": st.column_config.TextColumn("Telepon"),
-            "email": st.column_config.TextColumn("Email"),
-            "website": st.column_config.LinkColumn("Website", display_text="Buka situs"),
-            "address": st.column_config.TextColumn("Alamat", width="large"),
-        },
-    )
-    csv_bytes = leads[lead_columns].to_csv(index=False).encode("utf-8-sig")
-    csv_col, xlsx_col = st.columns(2)
-    with csv_col:
-        st.download_button("Unduh CSV", csv_bytes, "direktori_eksportir_regional_v.csv", "text/csv", width="stretch")
-    with xlsx_col:
-        st.download_button("Unduh Excel", _export_xlsx(leads[lead_columns]), "direktori_eksportir_regional_v.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
+            partner_col, non_partner_col = st.columns(2)
+            partner_col.metric(
+                "Domestik - Perusahaan Mitra (Partnered)",
+                f"{partnered_total:,}",
+                f"{partnered_share:.1%} dari {total_domestic:,} perusahaan",
+            )
+            non_partner_col.metric(
+                "Domestik - Perusahaan Non-Mitra (Non-Partnered)",
+                f"{non_partnered_total:,}",
+                f"{non_partnered_share:.1%} dari {total_domestic:,} perusahaan",
+            )
 
-with tab_audit:
-    st.plotly_chart(contact_completeness(directory_data), width="stretch")
-    changed_name = directory_data["raw_company_name"].ne(directory_data["company_name"])
-    extracted_email = directory_data["raw_email"].eq("") & directory_data["email"].ne("")
-    audit_mask = changed_name | extracted_email | directory_data["is_potential_duplicate"]
-    audit = directory_data.loc[audit_mask, ["raw_company_name", "company_name", "raw_email", "email", "province", "kabupaten_kota", "is_potential_duplicate", "source_sheet"]].copy()
-    audit = audit.rename(columns={
-        "raw_company_name": "Nama Asli", "company_name": "Nama Dibersihkan", "raw_email": "Email Asli",
-        "email": "Email Hasil Ekstraksi", "province": "Provinsi", "kabupaten_kota": "Kabupaten/Kota",
-        "is_potential_duplicate": "Potensi Duplikat", "source_sheet": "Sheet Asal",
-    })
-    st.subheader("Inspektor Pembersihan dan Duplikat")
-    st.caption(f"{len(audit):,} baris mengalami normalisasi atau perlu ditinjau")
-    st.dataframe(audit, width="stretch", hide_index=True)
+            city_summary = summarize_domestic_city_clusters(domestic_data, selected_domestic_province)
+            province_svg_path = find_province_svg_map(selected_domestic_province)
+            if province_svg_path is not None:
+                city_shapes = load_city_svg_shapes(
+                    str(province_svg_path),
+                    province_svg_path.stat().st_mtime,
+                    selected_domestic_province,
+                )
+                st.plotly_chart(
+                    province_city_cluster_map(city_summary, city_shapes, selected_domestic_province),
+                    width="stretch",
+                )
+            else:
+                st.warning(f"File peta SVG untuk {PROVINCE_SHORT_LABELS.get(selected_domestic_province, selected_domestic_province)} tidak ditemukan.")
+
+            if not city_summary.empty:
+                st.subheader(f"Domestik - Ringkasan Klaster Dominan per Kabupaten/Kota · {PROVINCE_SHORT_LABELS.get(selected_domestic_province, selected_domestic_province)}")
+                city_table = city_summary[
+                    ["kabupaten_kota", "dominant_cluster", "dominant_count", "total_companies", "partnered_count", "non_partnered_count"]
+                ].rename(
+                    columns={
+                        "kabupaten_kota": "Kabupaten/Kota",
+                        "dominant_cluster": "Klaster Dominan",
+                        "dominant_count": "Jumlah Klaster Dominan",
+                        "total_companies": "Total Perusahaan",
+                        "partnered_count": "Mitra",
+                        "non_partnered_count": "Non-Mitra",
+                    }
+                )
+                st.dataframe(city_table, width="stretch", hide_index=True)
 
 st.caption(f"Direktori: {workbook_path.name} · {len(directory_data):,} baris · Nilai ekspor: {export_source}")

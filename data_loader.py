@@ -10,7 +10,14 @@ import streamlit as st
 
 
 FILE_NAME = "Data Eksportir Wilayah Regional V Tahun 2020 (BPS).xlsx"
+DOMESTIC_FILE_NAME = "all_ekstrak_labeled_dedup.xlsx"
 SVG_MAP_FILE = "country.svg"
+PROVINCE_SVG_FILES = {
+    "JAWA TIMUR": "Jawa Timur_Labeled.svg",
+    "BALI": "Bali_Labeled.svg",
+    "NUSA TENGGARA BARAT": "Nusa Tenggara Barat_Labeled.svg",
+    "NUSA TENGGARA TIMUR": "Nusa Tenggara Timur_Labeled.svg",
+}
 PROVINCE_SVG_IDS = {
     "IDJI": "JAWA TIMUR",
     "IDBA": "BALI",
@@ -71,6 +78,23 @@ def find_svg_map() -> Path | None:
     """Cari file peta SVG (country.svg) pada data/ atau folder proyek."""
     project_dir = Path(__file__).resolve().parent
     candidates = [project_dir / "data" / SVG_MAP_FILE, project_dir / SVG_MAP_FILE]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def find_domestic_workbook() -> Path | None:
+    """Cari file data domestik (all_ekstrak_labeled_dedup.xlsx) pada data/ atau folder proyek."""
+    project_dir = Path(__file__).resolve().parent
+    candidates = [project_dir / "data" / DOMESTIC_FILE_NAME, project_dir / DOMESTIC_FILE_NAME]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def find_province_svg_map(province: str) -> Path | None:
+    """Cari file peta SVG kabupaten/kota untuk provinsi tertentu."""
+    filename = PROVINCE_SVG_FILES.get(province)
+    if not filename:
+        return None
+    project_dir = Path(__file__).resolve().parent
+    candidates = [project_dir / "data" / filename, project_dir / filename]
     return next((path for path in candidates if path.is_file()), None)
 
 
@@ -207,7 +231,7 @@ def find_export_files() -> list[Path]:
             candidates.update(path for pattern in ("*.csv", "*.xlsx", "*.parquet") for path in folder.glob(pattern))
     return sorted(
         path for path in candidates
-        if path.name.casefold() != FILE_NAME.casefold()
+        if path.name.casefold() not in {FILE_NAME.casefold(), DOMESTIC_FILE_NAME.casefold()}
         and not path.name.startswith("~$")
         and path.suffix.casefold() in {".csv", ".xlsx", ".parquet"}
     )
@@ -509,3 +533,300 @@ def load_data(file_path: str, modified_time: float) -> pd.DataFrame:
     if not frames:
         return pd.DataFrame(columns=REQUIRED_COLUMNS + ["source_sheet", "category_list", "exporter_type", "is_potential_duplicate"])
     return _mark_duplicates(pd.concat(frames, ignore_index=True))
+
+
+
+SVG_CITY_ALIASES: dict[str, dict[str, str]] = {
+    "JAWA TIMUR": {
+        "Batu": "Kota Batu",
+        "K.Blitar": "Kota Blitar",
+        "K.Kediri": "Kota Kediri",
+        "K.Malang": "Kota Malang",
+        "K.Mojo.": "Kota Mojokerto",
+        "K.Pasur.": "Kota Pasuruan",
+        "K.Probol.": "Kota Probolinggo",
+        "Mojo.": "Kab. Mojokerto",
+        "Surabaya": "Kota Surabaya",
+        "Tulungag.": "Kab. Tulungagung",
+    },
+    "BALI": {
+        "Denpasar": "Kota Denpasar",
+    },
+    "NUSA TENGGARA BARAT": {
+        "Kota Bima": "Kota Bima",
+        "Mataram": "Kota Mataram",
+    },
+    "NUSA TENGGARA TIMUR": {
+        "Kota Kupang": "Kota Kupang",
+        "Manggarai T.": "Kab. Manggarai Timur",
+        "Sumba Barat D.": "Kab. Sumba Barat Daya",
+    },
+}
+
+
+def _normalize_svg_city_label(label: str, province: str) -> str:
+    """Samakan label singkat pada SVG paintmaps.com dengan format kabupaten_kota Excel."""
+    cleaned = _text(label)
+    aliases = SVG_CITY_ALIASES.get(province, {})
+    if cleaned in aliases:
+        return aliases[cleaned]
+    if cleaned.startswith(("Kab. ", "Kota ")):
+        return cleaned
+    return f"Kab. {cleaned}"
+
+
+def _parse_svg_matrix(transform: str) -> tuple[float, float, float, float, float, float]:
+    """Ekstrak 6 parameter matriks transformasi SVG matrix(a, b, c, d, e, f)."""
+    match = re.search(r"matrix\(([^)]+)\)", transform or "")
+    if not match:
+        return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    parts = [float(value) for value in re.split(r"[\s,]+", match.group(1).strip())]
+    if len(parts) != 6:
+        return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    return (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5])
+
+
+def _extract_subpath_polygons(path_d: str) -> list[list[tuple[float, float]]]:
+    """Ambil daftar poligon dari atribut SVG path d."""
+    polygons: list[list[tuple[float, float]]] = []
+    for subpath in path_d.split("M"):
+        nums = [float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", subpath)]
+        if len(nums) >= 6:
+            polygons.append(list(zip(nums[0::2], nums[1::2])))
+    return polygons
+
+
+def _point_in_polygon(x: float, y: float, polygon: list[tuple[float, float]]) -> bool:
+    """Uji apakah titik (x, y) berada di dalam poligon menggunakan ray-casting."""
+    inside = False
+    n = len(polygon)
+    j = n - 1
+    for i in range(n):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+@st.cache_data(show_spinner=False)
+def load_city_svg_shapes(
+    svg_path: str,
+    modified_time: float,
+    province: str,
+) -> dict[str, dict[str, object]]:
+    """Ekstrak path SVG per kabupaten/kota dari file SVG provinsi berlabel."""
+    del modified_time
+    tree = ET.parse(svg_path)
+    root = tree.getroot()
+    region_fills = {"#eee", "rgba(255,255,255,1)"}
+
+    candidates: list[dict[str, object]] = []
+    labels: list[tuple[str, float, float]] = []
+
+    for element in root.iter():
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag == "path":
+            fill = element.attrib.get("fill", "").strip()
+            path_d = element.attrib.get("d", "")
+            if fill not in region_fills or not path_d:
+                continue
+            nums = [float(value) for value in re.findall(r"-?\d+(?:\.\d+)?", path_d)]
+            if len(nums) < 4:
+                continue
+            xs, ys = nums[0::2], nums[1::2]
+            bounds = (min(xs), max(xs), min(ys), max(ys))
+            area = (bounds[1] - bounds[0]) * (bounds[3] - bounds[2])
+            candidates.append(
+                {
+                    "path": path_d,
+                    "centroid": _largest_subpath_centroid(path_d),
+                    "bounds": bounds,
+                    "area": area,
+                    "polygons": _extract_subpath_polygons(path_d),
+                    "matrix": _parse_svg_matrix(element.attrib.get("transform", "")),
+                }
+            )
+        elif tag == "text" and element.attrib.get("class") == "maplabels1":
+            text_value = "".join(element.itertext()).strip()
+            if not text_value:
+                continue
+            _, _, _, _, tx, ty = _parse_svg_matrix(element.attrib.get("transform", ""))
+            labels.append((text_value, tx, ty))
+
+    shapes: dict[str, dict[str, object]] = {}
+    used_indices: set[int] = set()
+
+    for raw_label, lx, ly in labels:
+        containing: list[tuple[float, int]] = []
+        for idx, item in enumerate(candidates):
+            if idx in used_indices:
+                continue
+            a, _, _, d_m, e, f = item["matrix"]
+            local_x = (lx - e) / (a or 1.0)
+            local_y = (ly - f) / (d_m or 1.0)
+            if any(_point_in_polygon(local_x, local_y, poly) for poly in item["polygons"]):
+                containing.append((float(item["area"]), idx))
+
+        if containing:
+            containing.sort(key=lambda pair: pair[0])
+            best_idx = containing[0][1]
+        else:
+            best_idx = min(
+                (idx for idx in range(len(candidates)) if idx not in used_indices),
+                key=lambda idx: (
+                    ((lx - candidates[idx]["matrix"][4]) / (candidates[idx]["matrix"][0] or 1.0) - candidates[idx]["centroid"][0]) ** 2
+                    + ((ly - candidates[idx]["matrix"][5]) / (candidates[idx]["matrix"][3] or 1.0) - candidates[idx]["centroid"][1]) ** 2
+                ),
+            )
+
+        used_indices.add(best_idx)
+        city_name = _normalize_svg_city_label(raw_label, province)
+        selected = candidates[best_idx]
+        shapes[city_name] = {
+            "path": selected["path"],
+            "centroid": selected["centroid"],
+            "bounds": selected["bounds"],
+        }
+
+    remaining = [idx for idx in range(len(candidates)) if idx not in used_indices]
+    if province == "JAWA TIMUR" and len(remaining) == 1 and "Kota Madiun" not in shapes:
+        selected = candidates[remaining[0]]
+        shapes["Kota Madiun"] = {
+            "path": selected["path"],
+            "centroid": selected["centroid"],
+            "bounds": selected["bounds"],
+        }
+
+    return shapes
+
+
+@st.cache_data(show_spinner="Memuat data perusahaan domestik...")
+def load_domestic_data(file_path: str, modified_time: float) -> pd.DataFrame:
+    """Muat dan bersihkan data perusahaan domestik dari sheet Master."""
+    del modified_time
+    frame = pd.read_excel(file_path, sheet_name="Master", engine="openpyxl")
+    frame = frame.copy()
+    frame["company_name"] = frame["company_name"].map(_text)
+    frame["province"] = frame["province"].map(
+        lambda value: PROVINCE_ALIASES.get(_text(value).upper(), _text(value).upper())
+    )
+    frame["kabupaten_kota"] = frame["kabupaten_kota"].map(_text)
+    frame["cluster_name"] = frame["cluster_name"].map(
+        lambda value: CLUSTER_ALIASES.get(re.sub(r"\W+", "", _text(value).casefold()), _text(value))
+    )
+    frame["status_mitra"] = frame["status_mitra"].map(lambda value: "Ya" if _text(value).casefold() == "ya" else "Tidak")
+    frame["is_partnered"] = frame["status_mitra"].eq("Ya")
+    return frame
+
+
+def summarize_domestic_city_clusters(domestic_frame: pd.DataFrame, province: str) -> pd.DataFrame:
+    """Rangkum klaster dominan serta status mitra per kabupaten/kota pada provinsi terpilih."""
+    scoped = domestic_frame[domestic_frame["province"].eq(province) & domestic_frame["kabupaten_kota"].ne("")].copy()
+    if scoped.empty:
+        return pd.DataFrame(
+            columns=[
+                "kabupaten_kota",
+                "dominant_cluster",
+                "dominant_count",
+                "total_companies",
+                "partnered_count",
+                "non_partnered_count",
+                "share_pct",
+                "top_3_summary",
+            ]
+        )
+
+    cluster_counts = (
+        scoped.groupby(["kabupaten_kota", "cluster_name"], as_index=False)
+        .size()
+        .rename(columns={"size": "company_count"})
+    )
+    mitra_counts = (
+        scoped.groupby("kabupaten_kota", as_index=False)
+        .agg(
+            total_companies=("company_name", "size"),
+            partnered_count=("is_partnered", "sum"),
+        )
+    )
+    mitra_counts["non_partnered_count"] = mitra_counts["total_companies"] - mitra_counts["partnered_count"]
+    mitra_by_city = mitra_counts.set_index("kabupaten_kota").to_dict("index")
+
+    rows = []
+    for city, city_clusters in cluster_counts.groupby("kabupaten_kota"):
+        ordered = city_clusters.sort_values(["company_count", "cluster_name"], ascending=[False, True])
+        total_companies = int(mitra_by_city[city]["total_companies"])
+        top = ordered.iloc[0]
+        top_3_lines = []
+        for rank, (_, item) in enumerate(ordered.head(3).iterrows(), start=1):
+            share = (float(item["company_count"]) / total_companies * 100) if total_companies else 0.0
+            top_3_lines.append(f"{rank}. {item['cluster_name']} ({int(item['company_count']):,}, {share:.1f}%)")
+        rows.append(
+            {
+                "kabupaten_kota": city,
+                "dominant_cluster": str(top["cluster_name"]),
+                "dominant_count": int(top["company_count"]),
+                "total_companies": total_companies,
+                "partnered_count": int(mitra_by_city[city]["partnered_count"]),
+                "non_partnered_count": int(mitra_by_city[city]["non_partnered_count"]),
+                "share_pct": (float(top["company_count"]) / total_companies) if total_companies else 0.0,
+                "top_3_summary": "<br>".join(top_3_lines),
+            }
+        )
+    return pd.DataFrame(rows).sort_values("total_companies", ascending=False).reset_index(drop=True)
+
+
+def summarize_export_city_clusters(
+    directory_frame: pd.DataFrame,
+    province: str,
+    svg_cities: list[str] | set[str],
+) -> pd.DataFrame:
+    """Rangkum klaster dominan eksportir BPS per kabupaten/kota untuk peta provinsi."""
+    scoped = directory_frame[directory_frame["province"].eq(province) & directory_frame["kabupaten_kota"].ne("")].copy()
+    if scoped.empty:
+        return pd.DataFrame(
+            columns=[
+                "kabupaten_kota",
+                "dominant_cluster",
+                "dominant_count",
+                "total_companies",
+                "share_pct",
+                "top_3_summary",
+            ]
+        )
+
+    totals_by_bps = scoped.groupby("kabupaten_kota").size().to_dict()
+    exploded = scoped[["kabupaten_kota", "category_list"]].explode("category_list")
+    grouped = (
+        exploded.groupby(["kabupaten_kota", "category_list"], as_index=False)
+        .size()
+        .rename(columns={"category_list": "cluster_name", "size": "company_count"})
+    )
+
+    bps_stats: dict[str, dict[str, object]] = {}
+    for bps_city, city_clusters in grouped.groupby("kabupaten_kota"):
+        ordered = city_clusters.sort_values(["company_count", "cluster_name"], ascending=[False, True])
+        total_exporters = int(totals_by_bps.get(bps_city, 0))
+        top = ordered.iloc[0]
+        top_3_lines = []
+        for rank, (_, item) in enumerate(ordered.head(3).iterrows(), start=1):
+            share = (float(item["company_count"]) / total_exporters * 100) if total_exporters else 0.0
+            top_3_lines.append(f"{rank}. {item['cluster_name']} ({int(item['company_count']):,}, {share:.1f}%)")
+        bps_stats[str(bps_city).upper()] = {
+            "dominant_cluster": str(top["cluster_name"]),
+            "dominant_count": int(top["company_count"]),
+            "total_companies": total_exporters,
+            "share_pct": (float(top["company_count"]) / total_exporters) if total_exporters else 0.0,
+            "top_3_summary": "<br>".join(top_3_lines),
+        }
+
+    rows = []
+    for svg_city in sorted(svg_cities):
+        bps_key = re.sub(r"^(?:Kab\.|Kota)\s+", "", svg_city).strip().upper()
+        info = bps_stats.get(bps_key)
+        if info is None:
+            continue
+        rows.append({"kabupaten_kota": svg_city, **info})
+
+    return pd.DataFrame(rows)
