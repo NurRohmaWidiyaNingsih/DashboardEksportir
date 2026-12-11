@@ -29,6 +29,7 @@ from data_loader import (
     load_export_data,
     load_province_svg_shapes,
     summarize_domestic_city_clusters,
+    summarize_domestic_province_clusters,
     summarize_dominant_clusters,
     summarize_export_city_clusters,
 )
@@ -326,61 +327,113 @@ with tab_domestic:
             domestic_data = pd.DataFrame()
 
         if not domestic_data.empty:
-            selected_domestic_province = st.radio(
-                "Pilih Provinsi",
-                REGIONAL_PROVINCES,
-                format_func=lambda province: PROVINCE_SHORT_LABELS.get(province, province),
-                horizontal=True,
-                key="domestic_province_selector",
-            )
-            province_domestic = domestic_data[domestic_data["province"].eq(selected_domestic_province)]
-            total_domestic = len(province_domestic)
-            partnered_total = int(province_domestic["is_partnered"].sum())
+            dom_header_col, dom_level_col, dom_prov_col = st.columns([1.2, 0.9, 1.1])
+            with dom_header_col:
+                st.subheader("Domestik - Peta Dominasi Klaster Regional V")
+            with dom_level_col:
+                domestic_map_level = st.radio(
+                    "Tingkat peta",
+                    ["Per Provinsi", "Per Kabupaten/Kota"],
+                    horizontal=True,
+                    key="domestic_map_level",
+                )
+
+            if domestic_map_level == "Per Provinsi":
+                scoped_domestic = domestic_data[domestic_data["province"].isin(REGIONAL_PROVINCES)]
+                scope_label = "Regional V"
+            else:
+                with dom_prov_col:
+                    selected_domestic_province = st.radio(
+                        "Pilih Provinsi",
+                        REGIONAL_PROVINCES,
+                        format_func=lambda province: PROVINCE_SHORT_LABELS.get(province, province),
+                        horizontal=True,
+                        key="domestic_province_selector",
+                    )
+                scoped_domestic = domestic_data[domestic_data["province"].eq(selected_domestic_province)]
+                scope_label = PROVINCE_SHORT_LABELS.get(selected_domestic_province, selected_domestic_province)
+
+            total_domestic = len(scoped_domestic)
+            partnered_total = int(scoped_domestic["is_partnered"].sum())
             non_partnered_total = total_domestic - partnered_total
             partnered_share = (partnered_total / total_domestic) if total_domestic else 0.0
             non_partnered_share = (non_partnered_total / total_domestic) if total_domestic else 0.0
 
             partner_col, non_partner_col = st.columns(2)
             partner_col.metric(
-                "Domestik - Perusahaan Mitra (Partnered)",
+                f"Domestik - Perusahaan Mitra ({scope_label})",
                 f"{partnered_total:,}",
                 f"{partnered_share:.1%} dari {total_domestic:,} perusahaan",
             )
             non_partner_col.metric(
-                "Domestik - Perusahaan Non-Mitra (Non-Partnered)",
+                f"Domestik - Perusahaan Non-Mitra ({scope_label})",
                 f"{non_partnered_total:,}",
                 f"{non_partnered_share:.1%} dari {total_domestic:,} perusahaan",
             )
 
-            city_summary = summarize_domestic_city_clusters(domestic_data, selected_domestic_province)
-            province_svg_path = find_province_svg_map(selected_domestic_province)
-            if province_svg_path is not None:
-                city_shapes = load_city_svg_shapes(
-                    str(province_svg_path),
-                    province_svg_path.stat().st_mtime,
-                    selected_domestic_province,
-                )
-                st.plotly_chart(
-                    province_city_cluster_map(city_summary, city_shapes, selected_domestic_province),
-                    width="stretch",
-                )
+            if domestic_map_level == "Per Provinsi":
+                prov_summary = summarize_domestic_province_clusters(domestic_data)
+                if province_shapes:
+                    st.plotly_chart(
+                        regional_cluster_map(
+                            prov_summary,
+                            province_shapes,
+                            REGIONAL_PROVINCES,
+                            basis="company_count",
+                            title_prefix="Domestik",
+                            unit_label="Perusahaan",
+                        ),
+                        width="stretch",
+                    )
+                if not prov_summary.empty:
+                    st.subheader("Domestik - Ringkasan Klaster Dominan per Provinsi")
+                    prov_table = prov_summary[
+                        ["province", "dominant_cluster", "dominant_value", "total_value", "partnered_count", "non_partnered_count"]
+                    ].copy()
+                    prov_table["province"] = prov_table["province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p))
+                    prov_table["dominant_value"] = prov_table["dominant_value"].astype(int)
+                    prov_table["total_value"] = prov_table["total_value"].astype(int)
+                    prov_table = prov_table.rename(
+                        columns={
+                            "province": "Provinsi",
+                            "dominant_cluster": "Klaster Dominan",
+                            "dominant_value": "Jumlah Klaster Dominan",
+                            "total_value": "Total Perusahaan",
+                            "partnered_count": "Mitra",
+                            "non_partnered_count": "Non-Mitra",
+                        }
+                    )
+                    st.dataframe(prov_table, width="stretch", hide_index=True)
             else:
-                st.warning(f"File peta SVG untuk {PROVINCE_SHORT_LABELS.get(selected_domestic_province, selected_domestic_province)} tidak ditemukan.")
+                city_summary = summarize_domestic_city_clusters(domestic_data, selected_domestic_province)
+                province_svg_path = find_province_svg_map(selected_domestic_province)
+                if province_svg_path is not None:
+                    city_shapes = load_city_svg_shapes(
+                        str(province_svg_path),
+                        province_svg_path.stat().st_mtime,
+                        selected_domestic_province,
+                    )
+                    st.plotly_chart(
+                        province_city_cluster_map(city_summary, city_shapes, selected_domestic_province),
+                        width="stretch",
+                    )
+                else:
+                    st.warning(f"File peta SVG untuk {scope_label} tidak ditemukan.")
 
-            if not city_summary.empty:
-                st.subheader(f"Domestik - Ringkasan Klaster Dominan per Kabupaten/Kota · {PROVINCE_SHORT_LABELS.get(selected_domestic_province, selected_domestic_province)}")
-                city_table = city_summary[
-                    ["kabupaten_kota", "dominant_cluster", "dominant_count", "total_companies", "partnered_count", "non_partnered_count"]
-                ].rename(
-                    columns={
-                        "kabupaten_kota": "Kabupaten/Kota",
-                        "dominant_cluster": "Klaster Dominan",
-                        "dominant_count": "Jumlah Klaster Dominan",
-                        "total_companies": "Total Perusahaan",
-                        "partnered_count": "Mitra",
-                        "non_partnered_count": "Non-Mitra",
-                    }
-                )
-                st.dataframe(city_table, width="stretch", hide_index=True)
+                if not city_summary.empty:
+                    st.subheader(f"Domestik - Ringkasan Klaster Dominan per Kabupaten/Kota · {scope_label}")
+                    city_table = city_summary[
+                        ["kabupaten_kota", "dominant_cluster", "dominant_count", "total_companies", "partnered_count", "non_partnered_count"]
+                    ].rename(
+                        columns={
+                            "kabupaten_kota": "Kabupaten/Kota",
+                            "dominant_cluster": "Klaster Dominan",
+                            "dominant_count": "Jumlah Klaster Dominan",
+                            "total_companies": "Total Perusahaan",
+                            "partnered_count": "Mitra",
+                            "non_partnered_count": "Non-Mitra",
+                        }
+                    )
+                    st.dataframe(city_table, width="stretch", hide_index=True)
 
 st.caption(f"Direktori: {workbook_path.name} · {len(directory_data):,} baris · Nilai ekspor: {export_source}")

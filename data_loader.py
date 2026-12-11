@@ -830,3 +830,61 @@ def summarize_export_city_clusters(
         rows.append({"kabupaten_kota": svg_city, **info})
 
     return pd.DataFrame(rows)
+
+
+def summarize_domestic_province_clusters(domestic_frame: pd.DataFrame) -> pd.DataFrame:
+    """Rangkum klaster paling dominan di setiap provinsi pada data domestik."""
+    cluster_counts = (
+        domestic_frame.groupby(["province", "cluster_name"], as_index=False)
+        .size()
+        .rename(columns={"size": "company_count"})
+    )
+    mitra_counts = (
+        domestic_frame.groupby("province", as_index=False)
+        .agg(
+            total_companies=("company_name", "size"),
+            partnered_count=("is_partnered", "sum"),
+        )
+    )
+    mitra_counts["non_partnered_count"] = mitra_counts["total_companies"] - mitra_counts["partnered_count"]
+    mitra_by_prov = mitra_counts.set_index("province").to_dict("index")
+
+    rows = []
+    for province in REGIONAL_PROVINCES:
+        prov_rows = cluster_counts[cluster_counts["province"].eq(province)].sort_values(
+            ["company_count", "cluster_name"], ascending=[False, True]
+        )
+        if prov_rows.empty:
+            rows.append(
+                {
+                    "province": province,
+                    "dominant_cluster": "Tidak tersedia",
+                    "dominant_value": 0.0,
+                    "total_value": 0.0,
+                    "partnered_count": 0,
+                    "non_partnered_count": 0,
+                    "share_pct": 0.0,
+                    "top_3_summary": "Tidak ada data",
+                }
+            )
+            continue
+        prov_stats = mitra_by_prov.get(province, {"total_companies": 0, "partnered_count": 0, "non_partnered_count": 0})
+        total_value = float(prov_stats["total_companies"])
+        top = prov_rows.iloc[0]
+        top_3_lines = []
+        for rank, (_, item) in enumerate(prov_rows.head(3).iterrows(), start=1):
+            share = (float(item["company_count"]) / total_value * 100) if total_value else 0.0
+            top_3_lines.append(f"{rank}. {item['cluster_name']} ({int(item['company_count']):,}, {share:.1f}%)")
+        rows.append(
+            {
+                "province": province,
+                "dominant_cluster": str(top["cluster_name"]),
+                "dominant_value": float(top["company_count"]),
+                "total_value": total_value,
+                "partnered_count": int(prov_stats["partnered_count"]),
+                "non_partnered_count": int(prov_stats["non_partnered_count"]),
+                "share_pct": (float(top["company_count"]) / total_value) if total_value else 0.0,
+                "top_3_summary": "<br>".join(top_3_lines),
+            }
+        )
+    return pd.DataFrame(rows)

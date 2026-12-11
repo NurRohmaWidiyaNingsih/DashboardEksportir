@@ -178,6 +178,8 @@ def regional_cluster_map(
     province_shapes: dict[str, dict[str, object]],
     selected_provinces: list[str],
     basis: str = "value_usd",
+    title_prefix: str = "Ekspor",
+    unit_label: str = "Eksportir",
 ) -> go.Figure:
     """Peta Regional V bergaya Power BI yang mewarnai provinsi sesuai klaster paling dominan."""
     fig = go.Figure()
@@ -233,7 +235,7 @@ def regional_cluster_map(
         top_3 = str(info.get("top_3_summary", "-"))
         is_active = province in selected_set
 
-        metric_line = f"Nilai Ekspor: USD {val:,.0f}" if basis == "value_usd" else f"Jumlah Eksportir: {val:,.0f}"
+        metric_line = f"Nilai Ekspor: USD {val:,.0f}" if basis == "value_usd" else f"Jumlah {unit_label}: {val:,.0f}"
         status_note = "" if is_active else "<br><i>(Tidak dipilih pada filter)</i>"
         hover_text = (
             f"<b>{province}</b>{status_note}<br>"
@@ -273,11 +275,11 @@ def regional_cluster_map(
             borderpad=3,
         )
 
-    title_suffix = "Nilai Ekspor (USD)" if basis == "value_usd" else "Jumlah Eksportir (BPS)"
+    title_suffix = "Nilai Ekspor (USD)" if basis == "value_usd" else f"Jumlah {unit_label}"
     fig.update_layout(
-        title=f"Peta Dominasi Klaster per Provinsi · {title_suffix}",
-        height=470,
-        margin=dict(l=8, r=8, t=48, b=12),
+        title=f"{title_prefix} - Peta Dominasi Klaster per Provinsi · {title_suffix}",
+        height=520,
+        margin=dict(l=0, r=0, t=44, b=12),
         font=dict(family="Aptos, Segoe UI, sans-serif", color=COLORS["ink"], size=12),
         title_font=dict(size=16, color=COLORS["ink"]),
         paper_bgcolor="rgba(0,0,0,0)",
@@ -289,12 +291,14 @@ def regional_cluster_map(
             xanchor="left",
             x=1.01,
             title_text="Klaster Dominan",
+            font=dict(size=11),
         ),
-        xaxis=dict(range=[min_x - pad_x, max_x + pad_x], visible=False, showgrid=False, zeroline=False),
+        xaxis=dict(range=[min_x - pad_x, max_x + pad_x], constrain="domain", visible=False, showgrid=False, zeroline=False),
         yaxis=dict(
             range=[max_y + pad_y, min_y - pad_y],
             scaleanchor="x",
             scaleratio=1,
+            constrain="domain",
             visible=False,
             showgrid=False,
             zeroline=False,
@@ -322,8 +326,12 @@ def province_city_cluster_map(
     max_x = max(b[1] for b in all_bounds)
     min_y = min(b[2] for b in all_bounds)
     max_y = max(b[3] for b in all_bounds)
-    pad_x = (max_x - min_x) * 0.03
-    pad_y = (max_y - min_y) * 0.04
+    span_x = max_x - min_x
+    span_y = max_y - min_y
+    pad_x = span_x * 0.015
+    pad_y = span_y * 0.02
+    aspect = (span_x / span_y) if span_y else 1.5
+    map_height = 720 if aspect < 1.4 else (600 if aspect < 2.0 else 500)
 
     summary_by_city = city_summary.set_index("kabupaten_kota").to_dict("index") if not city_summary.empty else {}
     legend_clusters: list[str] = []
@@ -405,8 +413,8 @@ def province_city_cluster_map(
     province_label = PROVINCE_SHORT_LABELS.get(province, province)
     fig.update_layout(
         title=f"{title_prefix} - Peta Dominasi Klaster per Kabupaten/Kota · {province_label}",
-        height=500,
-        margin=dict(l=8, r=8, t=48, b=12),
+        height=map_height,
+        margin=dict(l=0, r=0, t=44, b=12),
         font=dict(family="Aptos, Segoe UI, sans-serif", color=COLORS["ink"], size=12),
         title_font=dict(size=16, color=COLORS["ink"]),
         paper_bgcolor="rgba(0,0,0,0)",
@@ -418,12 +426,14 @@ def province_city_cluster_map(
             xanchor="left",
             x=1.01,
             title_text="Klaster Dominan",
+            font=dict(size=11),
         ),
-        xaxis=dict(range=[min_x - pad_x, max_x + pad_x], visible=False, showgrid=False, zeroline=False),
+        xaxis=dict(range=[min_x - pad_x, max_x + pad_x], constrain="domain", visible=False, showgrid=False, zeroline=False),
         yaxis=dict(
             range=[max_y + pad_y, min_y - pad_y],
             scaleanchor="x",
             scaleratio=1,
+            constrain="domain",
             visible=False,
             showgrid=False,
             zeroline=False,
