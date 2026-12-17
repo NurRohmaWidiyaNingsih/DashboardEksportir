@@ -5,6 +5,7 @@ import streamlit as st
 
 from charts import (
     PROVINCE_SHORT_LABELS,
+    build_pareto_table,
     category_donut,
     cluster_revenue_donut,
     cluster_revenue_ranking,
@@ -12,6 +13,7 @@ from charts import (
     exporter_type_by_province,
     province_city_cluster_map,
     province_sector_mix,
+    pareto_chart,
     regional_cluster_map,
     top_districts,
 )
@@ -82,6 +84,78 @@ def _cluster_counts(data: pd.DataFrame) -> tuple[tuple[str, str, int], ...]:
 
 def _usd(value: float) -> str:
     return f"USD {value:,.0f}"
+
+
+def _pareto_callout(table: pd.DataFrame, group_col: str, item_label: str, total_label: str) -> str:
+    if table.empty:
+        return f"Belum ada data untuk analisis Pareto {item_label.lower()}."
+    focus = table[table["in_pareto_80"]]
+    names = ", ".join(focus[group_col].astype("string").fillna("Tidak diketahui").tolist()) or "tidak ada"
+    covered_pct = float(focus["share_pct"].sum())
+    return (
+        f"{len(focus):,} dari {len(table):,} {item_label} ({names}) menyumbang "
+        f"{covered_pct:.1f}% dari total {total_label}."
+    )
+
+
+def _pareto_display(
+    table: pd.DataFrame,
+    group_col: str,
+    value_col: str,
+    group_label: str,
+    value_label: str,
+    extra_labels: dict[str, str] | None = None,
+) -> pd.DataFrame:
+    extra_labels = extra_labels or {}
+    columns = [group_col, value_col, "share_pct", "cum_pct", "pareto_status", *extra_labels]
+    displayed = table[[column for column in columns if column in table.columns]].copy()
+    return displayed.rename(
+        columns={
+            group_col: group_label,
+            value_col: value_label,
+            "share_pct": "Kontribusi (%)",
+            "cum_pct": "% Kumulatif",
+            "pareto_status": "Status Pareto",
+            **extra_labels,
+        }
+    )
+
+
+def _pareto_dataframe(frame: pd.DataFrame) -> None:
+    st.dataframe(
+        frame,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Kontribusi (%)": st.column_config.ProgressColumn(
+                "Kontribusi (%)", format="%.1f%%", min_value=0, max_value=100
+            ),
+            "% Kumulatif": st.column_config.ProgressColumn(
+                "% Kumulatif", format="%.1f%%", min_value=0, max_value=100
+            ),
+        },
+    )
+
+
+def _pareto_methodology() -> None:
+    with st.expander("Bagaimana membaca analisis Pareto 80/20?"):
+        st.markdown(
+            """
+            Data dijumlahkan per kategori, lalu diurutkan dari nilai terbesar ke terkecil.
+            Batang menunjukkan nilai kategori pada sumbu kiri; garis merah menunjukkan
+            "kontribusi kumulatif pada sumbu kanan. Garis putus-putus menandai ambang 80%.
+
+            Kategori berwarna biru tua termasuk fokus utama selama kumulatif **sebelum**
+            kategori tersebut masih di bawah 80%. Karena itu, kategori yang membuat
+            garis melampaui 80% tetap dihitung sebagai bagian kelompok fokus. Kategori
+            "setelahnya berwarna abu-abu kebiruan dan membentuk ekor kontribusi.
+
+            Aturan ini bukan berarti jumlah kategori harus tepat 20% atau bahwa kategori
+            fokus menjadi penyebab nilai yang tinggi. Angka menunjukkan konsentrasi
+            kontribusi pada data dan filter yang sedang dipilih; status aktual atau
+            "estimasi tetap mengikuti keterangan sumber data di dashboard.
+            """
+        )
 
 
 workbook_path = find_workbook()
@@ -231,6 +305,7 @@ with tab_province:
     else:
         total_revenue = province_revenue["value_usd"].sum()
         st.metric("Ekspor - Total nilai ekspor pada pilihan", _usd(total_revenue), f"{province_revenue['destination'].nunique()} negara tujuan")
+        _pareto_methodology()
         chart_col, ranking_col = st.columns([1, 1.15])
         with chart_col:
             if not route_scope.empty:
@@ -246,17 +321,29 @@ with tab_province:
         ranked_cluster_data = route_scope if not route_scope.empty else cluster_scope if not destination_selection else pd.DataFrame()
         active_clusters = set(ranked_cluster_data["cluster_name"]) if not ranked_cluster_data.empty else set()
         if not ranked_cluster_data.empty:
-            cluster_ranking = ranked_cluster_data.groupby("cluster_name", as_index=False)["value_usd"].sum().sort_values("value_usd", ascending=False)
-            cluster_ranking["Kontribusi"] = cluster_ranking["value_usd"] / cluster_ranking["value_usd"].sum()
-            cluster_ranking["Nilai Ekspor"] = cluster_ranking["value_usd"].map(_usd)
+            cluster_ranking = build_pareto_table(ranked_cluster_data, "cluster_name", "value_usd")
             heading = "Peringkat Klaster pada Rute Terpilih" if not route_scope.empty else "Peringkat Klaster pada Provinsi Terpilih"
             st.subheader(heading)
-            st.dataframe(
-                cluster_ranking[["cluster_name", "Nilai Ekspor", "Kontribusi"]].rename(columns={"cluster_name": "Klaster Komoditas"}),
+            st.info(_pareto_callout(cluster_ranking, "cluster_name", "klaster", "nilai ekspor pada pilihan ini"))
+            st.plotly_chart(
+                pareto_chart(
+                    ranked_cluster_data,
+                    "cluster_name",
+                    "value_usd",
+                    "Pareto Nilai Ekspor per Klaster",
+                    value_label="Nilai ekspor",
+                    value_prefix="USD ",
+                ),
                 width="stretch",
-                hide_index=True,
-                column_config={"Kontribusi": st.column_config.ProgressColumn("Kontribusi", format="percent", min_value=0, max_value=1)},
             )
+            cluster_display = _pareto_display(
+                cluster_ranking,
+                "cluster_name",
+                "value_usd",
+                "Klaster Komoditas",
+                "Nilai Ekspor (USD)",
+            )
+            _pareto_dataframe(cluster_display)
         active_exporters = directory_data[
             directory_data["province"].isin(province_selection)
             & directory_data["category_list"].map(lambda items: any(item in active_clusters for item in items))
@@ -296,9 +383,39 @@ with tab_country:
             metric_col.metric("Ekspor - Provinsi pengirim", f"{country_scope['province'].nunique()}")
             total_col.metric("Ekspor - Nilai ekspor terpilih", _usd(country_total))
             if not country_route_scope.empty:
+                _pareto_methodology()
                 if country_route_scope["is_estimated"].any():
                     st.info("Estimasi segmen dihitung dari revenue aktual negara-provinsi × pangsa segmen pada provinsi tersebut. Nilai tiap segmen merupakan estimasi, bukan rincian transaksi aktual.")
                 st.plotly_chart(cluster_revenue_ranking(country_route_scope), width="stretch")
+                country_cluster_pareto = build_pareto_table(country_route_scope, "cluster_name", "value_usd")
+                st.info(
+                    _pareto_callout(
+                        country_cluster_pareto,
+                        "cluster_name",
+                        "klaster",
+                        f"nilai ekspor ke {chosen_destination}",
+                    )
+                )
+                st.plotly_chart(
+                    pareto_chart(
+                        country_route_scope,
+                        "cluster_name",
+                        "value_usd",
+                        f"Pareto Nilai Ekspor per Klaster ke {chosen_destination}",
+                        value_label="Nilai ekspor",
+                        value_prefix="USD ",
+                    ),
+                    width="stretch",
+                )
+                _pareto_dataframe(
+                    _pareto_display(
+                        country_cluster_pareto,
+                        "cluster_name",
+                        "value_usd",
+                        "Klaster Komoditas",
+                        "Nilai Ekspor (USD)",
+                    )
+                )
             else:
                 st.warning("Rincian revenue per segmen untuk rute ini tidak tersedia.")
 
@@ -370,6 +487,7 @@ with tab_domestic:
                 f"{non_partnered_total:,}",
                 f"{non_partnered_share:.1%} dari {total_domestic:,} perusahaan",
             )
+            _pareto_methodology()
 
             if domestic_map_level == "Per Provinsi":
                 prov_summary = summarize_domestic_province_clusters(domestic_data)
@@ -404,6 +522,7 @@ with tab_domestic:
                         }
                     )
                     st.dataframe(prov_table, width="stretch", hide_index=True)
+
             else:
                 city_summary = summarize_domestic_city_clusters(domestic_data, selected_domestic_province)
                 province_svg_path = find_province_svg_map(selected_domestic_province)
@@ -435,5 +554,51 @@ with tab_domestic:
                         }
                     )
                     st.dataframe(city_table, width="stretch", hide_index=True)
+
+            industry_segment_counts = (
+                scoped_domestic.groupby("cluster_name", as_index=False, dropna=False)
+                .agg(total_records=("company_name", "size"), partnered_count=("is_partnered", "sum"))
+            )
+            industry_segment_counts["non_partnered_count"] = (
+                industry_segment_counts["total_records"] - industry_segment_counts["partnered_count"]
+            )
+            if not industry_segment_counts.empty:
+                domestic_segment_pareto = build_pareto_table(
+                    industry_segment_counts, "cluster_name", "total_records"
+                ).merge(
+                    industry_segment_counts[["cluster_name", "partnered_count", "non_partnered_count"]],
+                    on="cluster_name",
+                    how="left",
+                )
+                st.subheader(f"Pareto Sebaran Segmen Industri Domestik · {scope_label}")
+                st.info(
+                    _pareto_callout(
+                        domestic_segment_pareto,
+                        "cluster_name",
+                        "segmen industri",
+                        f"entri data domestik di {scope_label}",
+                    )
+                )
+                st.caption("Kontribusi domestik dihitung dari jumlah entri berlabel pada tiap segmen, bukan dari nilai transaksi atau produksi.")
+                st.plotly_chart(
+                    pareto_chart(
+                        industry_segment_counts,
+                        "cluster_name",
+                        "total_records",
+                        f"Sebaran Segmen Industri Domestik · {scope_label}",
+                        value_label="Jumlah entri",
+                    ),
+                    width="stretch",
+                )
+                _pareto_dataframe(
+                    _pareto_display(
+                        domestic_segment_pareto,
+                        "cluster_name",
+                        "total_records",
+                        "Segmen Industri",
+                        "Jumlah Entri",
+                        {"partnered_count": "Mitra", "non_partnered_count": "Non-Mitra"},
+                    )
+                )
 
 st.caption(f"Direktori: {workbook_path.name} · {len(directory_data):,} baris · Nilai ekspor: {export_source}")

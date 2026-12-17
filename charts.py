@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from itertools import combinations
+from textwrap import wrap
 
 import pandas as pd
 import plotly.express as px
@@ -66,6 +67,122 @@ def _style(fig: go.Figure, height: int = 410) -> go.Figure:
     )
     fig.update_xaxes(showgrid=True, gridcolor="#E4ECF3", zeroline=False)
     fig.update_yaxes(showgrid=False, zeroline=False)
+    return fig
+
+
+def build_pareto_table(df: pd.DataFrame, group_col: str, value_col: str) -> pd.DataFrame:
+    """Bentuk tabel kontribusi dan kumulatif Pareto untuk kolom kategori dan nilai."""
+    columns = [group_col, value_col, "share_pct", "cum_pct", "in_pareto_80", "pareto_status"]
+    if df.empty or group_col not in df.columns or value_col not in df.columns:
+        return pd.DataFrame(columns=columns)
+
+    grouped = (
+        df.groupby(group_col, as_index=False, dropna=False)[value_col]
+        .sum()
+        .sort_values(value_col, ascending=False)
+        .reset_index(drop=True)
+    )
+    total = grouped[value_col].sum()
+    if total == 0:
+        grouped["share_pct"] = 0.0
+    else:
+        grouped["share_pct"] = grouped[value_col] / total * 100
+    grouped["cum_pct"] = grouped["share_pct"].cumsum()
+    grouped["in_pareto_80"] = grouped["cum_pct"].shift(1, fill_value=0) < 80.0
+    grouped["pareto_status"] = grouped["in_pareto_80"].map(
+        {True: "Masuk 80% (Fokus Utama)", False: "Ekor 20%"}
+    )
+    return grouped[columns]
+
+
+def pareto_chart(
+    df: pd.DataFrame,
+    group_col: str,
+    value_col: str,
+    title: str,
+    value_label: str = "Nilai",
+    value_prefix: str = "",
+    unit_suffix: str = "",
+) -> go.Figure:
+    """Tampilkan batang kontribusi dan garis persentase kumulatif Pareto."""
+    table = build_pareto_table(df, group_col, value_col)
+    focus_color = "#174f82"
+    tail_color = "#9fb3c8"
+    bar_colors = [focus_color if included else tail_color for included in table["in_pareto_80"]]
+    values = table[value_col].tolist()
+    categories = table[group_col].astype("string").fillna("Tidak diketahui").tolist()
+    hover_values = [
+        [f"{value_prefix}{value:,.0f}{unit_suffix}", share]
+        for value, share in zip(values, table["share_pct"], strict=False)
+    ]
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Bar(
+            x=categories,
+            y=values,
+            marker_color=bar_colors,
+            customdata=hover_values,
+            name=value_label,
+            hovertemplate=(
+                f"{group_col}: %{{x}}<br>{value_label}: %{{customdata[0]}}"
+                "<br>Kontribusi: %{customdata[1]:.1f}%<extra></extra>"
+            ),
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=categories,
+            y=table["cum_pct"].tolist(),
+            mode="lines+markers",
+            yaxis="y2",
+            line=dict(color="#d9534f", width=2.5),
+            marker=dict(color="#d9534f", size=7),
+            customdata=table["share_pct"].tolist(),
+            name="% Kumulatif",
+            hovertemplate=(
+                f"{group_col}: %{{x}}<br>Kontribusi: %{{customdata:.1f}}%"
+                "<br>Kumulatif: %{y:.1f}%<extra></extra>"
+            ),
+        )
+    )
+    fig.add_hline(
+        y=80,
+        yref="y2",
+        line_dash="dash",
+        line_color="#d9534f",
+        annotation_text="Batas 80%",
+        annotation_position="top right",
+        annotation_yref="y2",
+    )
+    fig.update_layout(
+        title=dict(text=title, x=0.01, xanchor="left", y=1, yanchor="top"),
+        xaxis_title={
+            "cluster_name": "Segmen industri",
+            "destination": "Negara tujuan",
+            "kabupaten_kota": "Kabupaten/Kota",
+            "province": "Provinsi",
+        }.get(group_col, group_col.replace("_", " ").title()),
+        yaxis_title=value_label,
+        yaxis=dict(tickprefix=value_prefix, ticksuffix=unit_suffix),
+        yaxis2=dict(title="% Kumulatif", overlaying="y", side="right", range=[0, 105], ticksuffix="%"),
+        bargap=0.25,
+        legend=dict(orientation="h", x=0, xanchor="left", y=-0.62, yanchor="top"),
+    )
+    wrapped_categories = [
+        "<br>".join(wrap(category, width=19, break_long_words=False, break_on_hyphens=False))
+        for category in categories
+    ]
+    fig.update_xaxes(
+        tickmode="array",
+        tickvals=categories,
+        ticktext=wrapped_categories,
+        tickangle=-25,
+        tickfont=dict(size=10),
+        automargin=True,
+    )
+    fig = _style(fig, max(600, min(900, 40 * len(table) + 320)))
+    fig.update_layout(margin=dict(l=64, r=72, t=96, b=250))
     return fig
 
 
