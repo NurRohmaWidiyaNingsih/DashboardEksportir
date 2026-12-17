@@ -146,15 +146,30 @@ def pareto_chart(
             ),
         )
     )
-    fig.add_hline(
-        y=80,
-        yref="y2",
-        line_dash="dash",
-        line_color="#d9534f",
-        annotation_text="Batas 80%",
-        annotation_position="top right",
-        annotation_yref="y2",
-    )
+    included_positions = [idx for idx, included in enumerate(table["in_pareto_80"]) if included]
+    if included_positions and len(included_positions) < len(table):
+        split_x = included_positions[-1] + 0.5
+        fig.add_shape(
+            type="line",
+            x0=split_x,
+            x1=split_x,
+            y0=0,
+            y1=1,
+            xref="x",
+            yref="paper",
+            line=dict(color="#d9534f", width=2, dash="dash"),
+        )
+        fig.add_annotation(
+            x=split_x,
+            y=1.02,
+            xref="x",
+            yref="paper",
+            text="Batas 80%",
+            showarrow=False,
+            xanchor="center",
+            yanchor="bottom",
+            font=dict(size=11, color="#d9534f"),
+        )
     fig.update_layout(
         title=dict(text=title, x=0.01, xanchor="left", y=1, yanchor="top"),
         xaxis_title={

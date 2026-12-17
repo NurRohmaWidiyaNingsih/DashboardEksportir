@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from io import BytesIO
+
 import pandas as pd
 import streamlit as st
 
@@ -143,19 +145,48 @@ def _pareto_methodology() -> None:
             """
             Data dijumlahkan per kategori, lalu diurutkan dari nilai terbesar ke terkecil.
             Batang menunjukkan nilai kategori pada sumbu kiri; garis merah menunjukkan
-            "kontribusi kumulatif pada sumbu kanan. Garis putus-putus menandai ambang 80%.
+            kontribusi kumulatif pada sumbu kanan. Garis vertikal putus-putus memisahkan
+            kelompok fokus utama (hingga ambang 80%) di sisi kiri dari ekor 20% di sisi kanan.
 
             Kategori berwarna biru tua termasuk fokus utama selama kumulatif **sebelum**
             kategori tersebut masih di bawah 80%. Karena itu, kategori yang membuat
             garis melampaui 80% tetap dihitung sebagai bagian kelompok fokus. Kategori
-            "setelahnya berwarna abu-abu kebiruan dan membentuk ekor kontribusi.
+            setelahnya berwarna abu-abu kebiruan dan membentuk ekor kontribusi.
 
             Aturan ini bukan berarti jumlah kategori harus tepat 20% atau bahwa kategori
             fokus menjadi penyebab nilai yang tinggi. Angka menunjukkan konsentrasi
             kontribusi pada data dan filter yang sedang dipilih; status aktual atau
-            "estimasi tetap mengikuti keterangan sumber data di dashboard.
+            estimasi tetap mengikuti keterangan sumber data di dashboard.
             """
         )
+
+
+def _export_xlsx(frame: pd.DataFrame, sheet_name: str = "Data Terfilter") -> bytes:
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        frame.to_excel(writer, index=False, sheet_name=sheet_name)
+    return output.getvalue()
+
+
+def _render_top_xlsx_download(slot, frame: pd.DataFrame, filename: str, sheet_name: str = "Data Terfilter") -> None:
+    """Tampilkan tombol unduh Excel dataset aktif yang sedang terfilter di bagian atas."""
+    if frame.empty:
+        slot.button(
+            "Unduh Excel (0 baris)",
+            disabled=True,
+            width="stretch",
+            key=f"top_xlsx_empty_{filename}",
+        )
+        return
+    xlsx_bytes = _export_xlsx(frame, sheet_name=sheet_name)
+    slot.download_button(
+        f"Unduh Excel ({len(frame):,} baris)",
+        data=xlsx_bytes,
+        file_name=filename,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        width="stretch",
+        key=f"top_xlsx_{filename}_{len(frame)}",
+    )
 
 
 workbook_path = find_workbook()
@@ -193,16 +224,30 @@ province_shapes = (
 
 st.title("Dashboard Ekspor & Domestik")
 st.caption("Direktori BPS 2020 & Data Domestik · Jawa Timur · Bali · Nusa Tenggara Barat · Nusa Tenggara Timur")
-if is_estimated:
-    st.warning(f"Sumber nilai ekspor: {export_source}. Angka ini hanya untuk demonstrasi analitik, bukan statistik/revenue aktual. Tambahkan file transaksi lokal untuk menggantinya.")
-else:
-    st.success(f"Sumber nilai ekspor: {export_source} · {country_data['destination'].nunique():,} negara tujuan")
+banner_col, download_col = st.columns([3.2, 1], vertical_alignment="center")
+with banner_col:
+    if is_estimated:
+        st.warning(f"Sumber nilai ekspor: {export_source}. Angka ini hanya untuk demonstrasi analitik, bukan statistik/revenue aktual. Tambahkan file transaksi lokal untuk menggantinya.")
+    else:
+        st.success(f"Sumber nilai ekspor: {export_source} · {country_data['destination'].nunique():,} negara tujuan")
+top_download_slot = download_col.empty()
 
-tab_province, tab_country, tab_summary, tab_domestic = st.tabs(
-    ["Ekspor - View Provinsi", "Ekspor - View Negara", "Ekspor - Ringkasan Direktori", "Domestik - Data Domestik"]
+PAGES = [
+    "Ekspor - View Provinsi",
+    "Ekspor - View Negara",
+    "Ekspor - Ringkasan Direktori",
+    "Domestik - Data Domestik",
+]
+active_page = st.radio(
+    "Halaman",
+    PAGES,
+    horizontal=True,
+    label_visibility="collapsed",
+    key="active_dashboard_page",
 )
+st.divider()
 
-with tab_province:
+if active_page == "Ekspor - View Provinsi":
     province_filter_col, destination_filter_col = st.columns([1, 1])
     with province_filter_col:
         province_selection = st.multiselect(
@@ -226,6 +271,12 @@ with tab_province:
     route_scope = route_data[route_data["province"].isin(province_selection)]
     if destination_selection and not route_scope.empty:
         route_scope = route_scope[route_scope["destination"].isin(destination_selection)]
+    _render_top_xlsx_download(
+        top_download_slot,
+        province_revenue,
+        "ekspor_view_provinsi_terfilter.xlsx",
+        sheet_name="Ekspor View Provinsi",
+    )
 
     if province_shapes:
         map_header_col, map_level_col, map_toggle_col = st.columns([1.2, 0.9, 1.1])
@@ -356,7 +407,7 @@ with tab_province:
             by_cluster = by_cluster.groupby("category_list").size().sort_values(ascending=False)
             st.dataframe(by_cluster.rename_axis("Klaster Komoditas").reset_index(name="Jumlah eksportir"), width="stretch", hide_index=True)
 
-with tab_country:
+elif active_page == "Ekspor - View Negara":
     available_provinces = [
         province for province in REGIONAL_PROVINCES
         if province in set(country_data["province"])
@@ -387,6 +438,12 @@ with tab_country:
         country_route_scope = country_route_scope[
             country_route_scope["destination"].eq(chosen_destination)
         ]
+    _render_top_xlsx_download(
+        top_download_slot,
+        country_scope,
+        "ekspor_view_negara_terfilter.xlsx",
+        sheet_name="Ekspor View Negara",
+    )
 
     if not destination_options:
         st.warning("Belum ada negara tujuan pada provinsi yang dipilih.")
@@ -447,7 +504,13 @@ with tab_country:
             else:
                 st.warning("Rincian revenue per segmen untuk provinsi dan tujuan yang dipilih tidak tersedia.")
 
-with tab_summary:
+elif active_page == "Ekspor - Ringkasan Direktori":
+    _render_top_xlsx_download(
+        top_download_slot,
+        directory_data,
+        "ekspor_ringkasan_direktori_bps.xlsx",
+        sheet_name="Direktori BPS 2020",
+    )
     metric_col, district_col, province_col = st.columns(3)
     metric_col.metric("Ekspor - Total Eksportir BPS", f"{len(directory_data):,}", f"{directory_data['kabupaten_kota'].nunique()} kabupaten/kota")
     district_col.metric("Ekspor - Provinsi tercakup", f"{directory_data['province'].nunique()}")
@@ -460,9 +523,10 @@ with tab_summary:
     st.plotly_chart(province_sector_mix(directory_data), width="stretch")
     st.plotly_chart(exporter_type_by_province(directory_data), width="stretch")
 
-with tab_domestic:
+elif active_page == "Domestik - Data Domestik":
     domestic_path = find_domestic_workbook()
     if domestic_path is None:
+        _render_top_xlsx_download(top_download_slot, pd.DataFrame(), "domestik_data_terfilter.xlsx")
         st.warning("File data domestik (`all_ekstrak_labeled_dedup.xlsx`) tidak ditemukan di folder `data/` atau folder utama proyek.")
     else:
         try:
@@ -471,7 +535,9 @@ with tab_domestic:
             st.error(f"Data domestik gagal dimuat: {error}")
             domestic_data = pd.DataFrame()
 
-        if not domestic_data.empty:
+        if domestic_data.empty:
+            _render_top_xlsx_download(top_download_slot, pd.DataFrame(), "domestik_data_terfilter.xlsx")
+        else:
             dom_header_col, dom_level_col, dom_prov_col = st.columns([1.2, 0.9, 1.1])
             with dom_header_col:
                 st.subheader("Domestik - Peta Dominasi Klaster Regional V")
@@ -497,6 +563,13 @@ with tab_domestic:
                     )
                 scoped_domestic = domestic_data[domestic_data["province"].eq(selected_domestic_province)]
                 scope_label = PROVINCE_SHORT_LABELS.get(selected_domestic_province, selected_domestic_province)
+
+            _render_top_xlsx_download(
+                top_download_slot,
+                scoped_domestic,
+                "domestik_data_terfilter.xlsx",
+                sheet_name="Data Domestik",
+            )
 
             total_domestic = len(scoped_domestic)
             partnered_total = int(scoped_domestic["is_partnered"].sum())
