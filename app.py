@@ -16,6 +16,10 @@ from charts import (
     province_city_cluster_map,
     province_sector_mix,
     pareto_chart,
+    port_location_split_bar,
+    port_pareto_bar,
+    port_yoy_comparison_bar,
+    harbor_top_origin_provinces_bar,
     regional_cluster_map,
     top_districts,
 )
@@ -24,6 +28,7 @@ from data_loader import (
     REGIONAL_PROVINCES,
     find_domestic_workbook,
     find_export_files,
+    find_port_workbook,
     find_province_svg_map,
     find_svg_map,
     find_workbook,
@@ -31,6 +36,7 @@ from data_loader import (
     load_data,
     load_domestic_data,
     load_export_data,
+    load_port_data,
     load_province_svg_shapes,
     summarize_domestic_city_clusters,
     summarize_domestic_province_clusters,
@@ -235,6 +241,7 @@ top_download_slot = download_col.empty()
 PAGES = [
     "Ekspor - View Provinsi",
     "Ekspor - View Negara",
+    "Ekspor - Potensi Pelabuhan",
     "Ekspor - Ringkasan Direktori",
     "Domestik - Data Domestik",
 ]
@@ -701,5 +708,152 @@ elif active_page == "Domestik - Data Domestik":
                         {"partnered_count": "Mitra", "non_partnered_count": "Non-Mitra"},
                     )
                 )
+
+elif active_page == "Ekspor - Potensi Pelabuhan":
+    port_wb_path = find_port_workbook()
+    if port_wb_path is None:
+        st.error("File data pelabuhan (`pelabuhan_export_2025.xlsx`) tidak ditemukan di `data/` atau folder utama proyek.")
+    else:
+        try:
+            port_df, port_split_df, harbor_origins_df = load_port_data(str(port_wb_path), port_wb_path.stat().st_mtime)
+        except Exception as error:
+            st.error(f"Data pelabuhan gagal dimuat: {error}")
+            port_df, port_split_df, harbor_origins_df = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+
+        if not port_df.empty:
+            f_col1, f_col2, f_col3 = st.columns([1.4, 1, 1])
+            with f_col1:
+                port_prov_sel = st.multiselect(
+                    "Provinsi asal barang",
+                    REGIONAL_PROVINCES,
+                    default=REGIONAL_PROVINCES,
+                    key="port_view_provinces",
+                )
+            with f_col2:
+                scope_opts = ["Semua", "Dalam Provinsi", "Luar Provinsi"]
+                port_scope_sel = st.selectbox("Lokasi pelabuhan muat", scope_opts, key="port_view_scope")
+            with f_col3:
+                type_opts = ["Semua"] + sorted(port_df["port_type"].dropna().unique().tolist())
+                port_type_sel = st.selectbox("Jenis pelabuhan", type_opts, key="port_view_type")
+
+            filtered_ports = port_df[port_df["province"].isin(port_prov_sel)].copy()
+            filtered_splits = port_split_df[port_split_df["province"].isin(port_prov_sel)].copy()
+            if port_scope_sel != "Semua":
+                filtered_ports = filtered_ports[filtered_ports["port_scope"] == port_scope_sel]
+            if port_type_sel != "Semua":
+                filtered_ports = filtered_ports[filtered_ports["port_type"] == port_type_sel]
+
+            _render_top_xlsx_download(
+                top_download_slot,
+                filtered_ports,
+                "ekspor_potensi_pelabuhan_2025.xlsx",
+                sheet_name="Potensi Pelabuhan",
+            )
+
+            total_scope_usd = float(filtered_ports["value_usd_2025"].sum())
+            dalam_usd = float(filtered_ports.loc[filtered_ports["port_scope"] == "Dalam Provinsi", "value_usd_2025"].sum())
+            luar_usd = float(filtered_ports.loc[filtered_ports["port_scope"] == "Luar Provinsi", "value_usd_2025"].sum())
+            dalam_pct = (dalam_usd / total_scope_usd * 100) if total_scope_usd else 0.0
+            luar_pct = (luar_usd / total_scope_usd * 100) if total_scope_usd else 0.0
+
+            top_port_row = filtered_ports.sort_values("value_usd_2025", ascending=False).head(1)
+            top_port_name = str(top_port_row.iloc[0]["pelabuhan_muat"]) if not top_port_row.empty else "-"
+            top_port_val = float(top_port_row.iloc[0]["value_usd_2025"]) if not top_port_row.empty else 0.0
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Nilai Ekspor Terfilter (2025)", _usd(total_scope_usd), f"{len(filtered_ports):,} entri pelabuhan")
+            k2.metric("Muat Dalam Provinsi", _usd(dalam_usd), f"{dalam_pct:.1f}% dari total terfilter")
+            k3.metric("Muat Luar Provinsi", _usd(luar_usd), f"{luar_pct:.1f}% melalui pelabuhan luar")
+            k4.metric("Pelabuhan Muat Terbesar", top_port_name, _usd(top_port_val))
+
+            st.info(
+                "Sumber: Publikasi BPS *Ekspor Menurut Provinsi Asal Barang Tahun 2025* (Tabel 4.4). "
+                "Catatan: Pada PDF BPS halaman 788–801 terdapat salah cetak header tahun ('2023/2024'); "
+                "angka aktual pada tabel tersebut adalah data **2024 & 2025** sesuai header awal Tabel 4.4 (hal. 787)."
+            )
+
+            col_left, col_right = st.columns([1, 1.35])
+            with col_left:
+                st.plotly_chart(port_location_split_bar(filtered_ports), width="stretch")
+            with col_right:
+                st.plotly_chart(port_pareto_bar(filtered_ports), width="stretch")
+
+            st.plotly_chart(port_yoy_comparison_bar(filtered_ports), width="stretch")
+
+            if not harbor_origins_df.empty:
+                st.subheader("Detail Provinsi Pengirim per Pelabuhan Muat di Jawa Timur, Bali, NTB & NTT (2025)")
+                active_origins = harbor_origins_df[harbor_origins_df["value_usd_2025"] > 0].copy()
+                harbor_order = (
+                    active_origins.groupby("pelabuhan_muat")["value_usd_2025"]
+                    .sum()
+                    .sort_values(ascending=False)
+                    .index.tolist()
+                )
+                sel_col, m1_col, m2_col, m3_col = st.columns([1.4, 1, 0.8, 1])
+                with sel_col:
+                    selected_harbor = st.selectbox(
+                        "Pilih pelabuhan muat",
+                        harbor_order,
+                        key="reg5_harbor_origin_select",
+                    )
+                h_sub = active_origins[active_origins["pelabuhan_muat"] == selected_harbor].sort_values(
+                    "value_usd_2025", ascending=False
+                )
+                h_total = float(h_sub["value_usd_2025"].sum())
+                h_top_prov = str(h_sub.iloc[0]["origin_province"]).title() if not h_sub.empty else "-"
+                h_top_share = float(h_sub.iloc[0]["share_of_harbor_pct_2025"]) if not h_sub.empty else 0.0
+                m1_col.metric("Total Nilai Ekspor Pelabuhan", _usd(h_total))
+                m2_col.metric("Provinsi Pengirim", f"{len(h_sub):,} provinsi")
+                m3_col.metric("Provinsi Pengirim Terbesar", h_top_prov, f"{h_top_share:.1f}% dari total")
+
+                st.plotly_chart(
+                    harbor_top_origin_provinces_bar(active_origins, selected_harbor),
+                    width="stretch",
+                )
+
+            st.subheader("Rincian Potensi & Nilai Ekspor per Pelabuhan Muat (2024–2025)")
+            table_cols = [
+                "province",
+                "pelabuhan_muat",
+                "lokasi_provinsi_pelabuhan",
+                "port_scope",
+                "port_type",
+                "weight_kg_2024",
+                "weight_kg_2025",
+                "value_usd_2024",
+                "value_usd_2025",
+                "share_pct_2025",
+                "yoy_pct",
+            ]
+            disp_ports = filtered_ports[table_cols].sort_values(["province", "value_usd_2025"], ascending=[True, False]).copy()
+            disp_ports["province"] = disp_ports["province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p))
+            disp_ports = disp_ports.rename(
+                columns={
+                    "province": "Provinsi Asal",
+                    "pelabuhan_muat": "Pelabuhan Muat",
+                    "lokasi_provinsi_pelabuhan": "Provinsi Lokasi Pelabuhan",
+                    "port_scope": "Lokasi Muat",
+                    "port_type": "Jenis Pelabuhan",
+                    "weight_kg_2024": "Berat Bersih 2024 (kg)",
+                    "weight_kg_2025": "Berat Bersih 2025 (kg)",
+                    "value_usd_2024": "Nilai Ekspor 2024 (USD)",
+                    "value_usd_2025": "Nilai Ekspor 2025 (USD)",
+                    "share_pct_2025": "Porsi 2025 (%)",
+                    "yoy_pct": "Pertumbuhan YoY (%)",
+                }
+            )
+            st.dataframe(
+                disp_ports,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Berat Bersih 2024 (kg)": st.column_config.NumberColumn(format="%,.0f"),
+                    "Berat Bersih 2025 (kg)": st.column_config.NumberColumn(format="%,.0f"),
+                    "Nilai Ekspor 2024 (USD)": st.column_config.NumberColumn(format="USD %,.0f"),
+                    "Nilai Ekspor 2025 (USD)": st.column_config.NumberColumn(format="USD %,.0f"),
+                    "Porsi 2025 (%)": st.column_config.NumberColumn(format="%.2f%%"),
+                    "Pertumbuhan YoY (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                },
+            )
 
 st.caption(f"Direktori: {workbook_path.name} · {len(directory_data):,} baris · Nilai ekspor: {export_source}")

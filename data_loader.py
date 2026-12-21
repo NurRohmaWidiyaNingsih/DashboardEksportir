@@ -11,6 +11,7 @@ import streamlit as st
 
 FILE_NAME = "Data Eksportir Wilayah Regional V Tahun 2020 (BPS).xlsx"
 DOMESTIC_FILE_NAME = "all_ekstrak_labeled_dedup.xlsx"
+PORT_FILE_NAME = "pelabuhan_export_2025.xlsx"
 SVG_MAP_FILE = "country.svg"
 PROVINCE_SVG_FILES = {
     "JAWA TIMUR": "Jawa Timur_Labeled.svg",
@@ -85,6 +86,13 @@ def find_domestic_workbook() -> Path | None:
     """Cari file data domestik (all_ekstrak_labeled_dedup.xlsx) pada data/ atau folder proyek."""
     project_dir = Path(__file__).resolve().parent
     candidates = [project_dir / "data" / DOMESTIC_FILE_NAME, project_dir / DOMESTIC_FILE_NAME]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def find_port_workbook() -> Path | None:
+    """Cari file data pelabuhan muat (pelabuhan_export_2025.xlsx) pada data/ atau folder proyek."""
+    project_dir = Path(__file__).resolve().parent
+    candidates = [project_dir / "data" / PORT_FILE_NAME, project_dir / PORT_FILE_NAME]
     return next((path for path in candidates if path.is_file()), None)
 
 
@@ -888,3 +896,55 @@ def summarize_domestic_province_clusters(domestic_frame: pd.DataFrame) -> pd.Dat
             }
         )
     return pd.DataFrame(rows)
+
+
+@st.cache_data(show_spinner=False)
+def load_port_data(file_path: str, modified_time: float) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Muat data pelabuhan muat (Port_Breakdown, Province_Port_Split, Reg5_Harbor_Origins) dari workbook BPS 2025."""
+    del modified_time
+    ports = pd.read_excel(file_path, sheet_name="Port_Breakdown")
+    splits = pd.read_excel(file_path, sheet_name="Province_Port_Split")
+    try:
+        origins = pd.read_excel(file_path, sheet_name="Reg5_Harbor_Origins")
+    except ValueError:
+        origins = pd.DataFrame()
+    for df_part in (ports, splits):
+        if "province" in df_part.columns:
+            df_part["province"] = df_part["province"].astype(str).str.strip().str.upper()
+    if "origin_province" in origins.columns:
+        origins["origin_province"] = origins["origin_province"].astype(str).str.strip().str.upper()
+    if "lokasi_provinsi_pelabuhan" in origins.columns:
+        origins["lokasi_provinsi_pelabuhan"] = origins["lokasi_provinsi_pelabuhan"].astype(str).str.strip().str.upper()
+    for col in (
+        "weight_kg_2024",
+        "weight_kg_2025",
+        "value_usd_2024",
+        "value_usd_2025",
+        "share_pct_2024",
+        "share_pct_2025",
+        "yoy_pct",
+    ):
+        if col in ports.columns:
+            ports[col] = pd.to_numeric(ports[col], errors="coerce")
+    for col in (
+        "weight_kg_2024",
+        "weight_kg_2025",
+        "value_usd_2024",
+        "value_usd_2025",
+        "share_of_harbor_pct_2025",
+    ):
+        if col in origins.columns:
+            origins[col] = pd.to_numeric(origins[col], errors="coerce")
+    for col in (
+        "total_export_usd_2024",
+        "total_export_usd_2025",
+        "dalam_provinsi_pct_2025",
+        "dalam_provinsi_usd_2025",
+        "luar_provinsi_pct_2025",
+        "luar_provinsi_usd_2025",
+        "dalam_provinsi_pct_2024",
+        "luar_provinsi_pct_2024",
+    ):
+        if col in splits.columns:
+            splits[col] = pd.to_numeric(splits[col], errors="coerce")
+    return ports, splits, origins
