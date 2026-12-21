@@ -582,45 +582,237 @@ def port_yoy_comparison_bar(port_df: pd.DataFrame, top_n: int = 12) -> go.Figure
     return _style(fig, 430)
 
 
-def harbor_top_origin_provinces_bar(origins_df: pd.DataFrame, selected_harbor: str, top_n: int = 12) -> go.Figure:
-    """Provinsi asal barang teratas yang mengirim ekspor melalui satu pelabuhan muat terpilih (2025)."""
-    fig = go.Figure()
+def harbor_top_origin_provinces_pie(origins_df: pd.DataFrame, selected_harbor: str, top_n: int = 8) -> go.Figure:
+    """Diagram donat/pie provinsi asal yang mengirim ekspor melalui satu pelabuhan muat terpilih (2025)."""
     sub = origins_df[
         (origins_df["pelabuhan_muat"] == selected_harbor) & (origins_df["value_usd_2025"] > 0)
     ].copy()
     if sub.empty:
-        fig.update_layout(title=f"Provinsi Asal Pengirim Teratas melalui {selected_harbor} (2025)")
+        fig = go.Figure()
+        fig.update_layout(title=f"Provinsi Asal Pengirim melalui {selected_harbor} (2025)")
+        return _style(fig, 440)
+
+    sub = sub.sort_values("value_usd_2025", ascending=False).copy()
+    sub["prov_label"] = sub["origin_province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p.title()))
+    if len(sub) > top_n:
+        top = sub.iloc[:top_n][["prov_label", "value_usd_2025"]].copy()
+        others_val = float(sub.iloc[top_n:]["value_usd_2025"].sum())
+        if others_val > 0:
+            top = pd.concat([top, pd.DataFrame([{"prov_label": "Lainnya", "value_usd_2025": others_val}])], ignore_index=True)
+    else:
+        top = sub[["prov_label", "value_usd_2025"]].copy()
+
+    color_map = {PROVINCE_SHORT_LABELS.get(k, k): v for k, v in PROVINCE_COLORS.items()}
+    palette = BLUE_SEQUENCE + ["#F59E0B", "#10B981", "#6366F1", "#94A3B8"]
+    colors = [color_map.get(lbl, palette[i % len(palette)]) for i, lbl in enumerate(top["prov_label"])]
+
+    fig = px.pie(
+        top,
+        names="prov_label",
+        values="value_usd_2025",
+        hole=0.52,
+    )
+    fig.update_traces(
+        marker=dict(colors=colors),
+        hovertemplate="Provinsi Asal: %{label}<br>Nilai Ekspor 2025: USD %{value:,.0f}<br>Porsi: %{percent}<extra></extra>",
+        textposition="inside",
+        texttemplate="%{percent}",
+        insidetextfont=dict(color="white", size=13),
+    )
+    fig.update_layout(
+        title=f"Komposisi Provinsi Pengirim via {selected_harbor} (2025)",
+        legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02),
+    )
+    return _style(fig, 440)
+
+
+def port_cluster_estimate_pie(
+    harbor_clusters_df: pd.DataFrame,
+    port_col: str,
+    selected_harbor: str,
+    title: str | None = None,
+) -> go.Figure:
+    """Diagram donat/pie estimasi komposisi klaster komoditas untuk satu pelabuhan terpilih (2025)."""
+    fig = go.Figure()
+    sub = harbor_clusters_df[harbor_clusters_df[port_col] == selected_harbor].copy()
+    if sub.empty:
+        fig.update_layout(title=title or f"Estimasi Komposisi Klaster · {selected_harbor} (2025)")
+        return _style(fig, 440)
+
+    agg = (
+        sub.groupby("cluster_name", as_index=False)["estimated_value_usd"]
+        .sum()
+        .sort_values("estimated_value_usd", ascending=False)
+    )
+    agg = agg[agg["estimated_value_usd"] > 0]
+    if agg.empty:
+        fig.update_layout(title=title or f"Estimasi Komposisi Klaster · {selected_harbor} (2025)")
+        return _style(fig, 440)
+
+    fig = px.pie(
+        agg,
+        names="cluster_name",
+        values="estimated_value_usd",
+        hole=0.52,
+        color="cluster_name",
+        color_discrete_map=CLUSTER_COLORS,
+    )
+    fig.update_traces(
+        hovertemplate="Klaster: %{label}<br>Estimasi Nilai 2025: USD %{value:,.0f}<br>Porsi: %{percent}<extra></extra>",
+        textposition="inside",
+        texttemplate="%{percent}",
+        insidetextfont=dict(color="white", size=13),
+    )
+    fig.update_layout(
+        title=title or f"Estimasi Komposisi Klaster · {selected_harbor} (2025)",
+        legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02),
+    )
+    return _style(fig, 440)
+
+
+def port_cluster_estimate_bar(
+    harbor_clusters_df: pd.DataFrame,
+    port_col: str,
+    title: str = "Estimasi Komposisi Klaster Komoditas per Pelabuhan (2025)",
+    top_n: int = 12,
+) -> go.Figure:
+    """Grafik batang bertumpuk estimasi nilai ekspor/impor per klaster pada pelabuhan teratas."""
+    fig = go.Figure()
+    if harbor_clusters_df.empty:
+        fig.update_layout(title=title)
         return _style(fig, 380)
 
-    top = sub.sort_values("value_usd_2025", ascending=False).head(top_n).sort_values("value_usd_2025", ascending=True)
-    top["prov_label"] = top["origin_province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p.title()))
-    colors = [PROVINCE_COLORS.get(p, COLORS["blue"]) for p in top["origin_province"]]
+    df = harbor_clusters_df.copy()
+    df["port_label"] = df.apply(
+        lambda r: f"{r[port_col]} ({PROVINCE_SHORT_LABELS.get(r['province'], r['province'])})",
+        axis=1,
+    )
+    top_labels = (
+        df.groupby("port_label")["estimated_value_usd"]
+        .sum()
+        .sort_values(ascending=False)
+        .head(top_n)
+        .index.tolist()
+    )
+    sub = df[df["port_label"].isin(top_labels)].copy()
+    ordered_labels = list(reversed(top_labels))
+
+    cluster_order = (
+        sub.groupby("cluster_name")["estimated_value_usd"]
+        .sum()
+        .sort_values(ascending=False)
+        .index.tolist()
+    )
+    for cluster in cluster_order:
+        c_sub = sub[sub["cluster_name"] == cluster].set_index("port_label").reindex(ordered_labels).fillna(0.0)
+        fig.add_trace(
+            go.Bar(
+                name=cluster,
+                y=ordered_labels,
+                x=c_sub["estimated_value_usd"].tolist(),
+                orientation="h",
+                marker_color=CLUSTER_COLORS.get(cluster, COLORS["blue"]),
+                customdata=c_sub["cluster_share_pct"].tolist(),
+                hovertemplate=(
+                    "<b>%{y}</b><br>"
+                    f"Klaster: {cluster}<br>"
+                    "Estimasi Nilai 2025: USD %{x:,.0f}<br>"
+                    "Porsi Klaster Provinsi: %{customdata:.1f}%<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_layout(
+        title=title,
+        barmode="stack",
+        xaxis_title="Estimasi Nilai (USD)",
+        legend=dict(orientation="h", yanchor="top", y=-0.16, xanchor="left", x=0),
+    )
+    return _style(fig, max(420, min(660, 36 * len(ordered_labels) + 150)))
+
+
+def import_port_ranking_bar(port_df: pd.DataFrame, top_n: int = 15) -> go.Figure:
+    """Grafik peringkat nilai impor CIF (USD) per pelabuhan bongkar Regional V (2025)."""
+    active = port_df[port_df["value_usd_2025"] > 0].copy()
+    if active.empty:
+        fig = go.Figure()
+        fig.update_layout(title="Peringkat Pelabuhan Bongkar Impor (2025)")
+        return _style(fig, 400)
+
+    top = active.sort_values("value_usd_2025", ascending=False).head(top_n).sort_values("value_usd_2025", ascending=True)
+    top["label"] = top.apply(
+        lambda r: f"{r['pelabuhan_bongkar']} ({PROVINCE_SHORT_LABELS.get(r['province'], r['province'])})",
+        axis=1,
+    )
+    colors = [PROVINCE_COLORS.get(p, COLORS["blue"]) for p in top["province"]]
 
     fig = go.Figure(
         go.Bar(
             x=top["value_usd_2025"],
-            y=top["prov_label"],
+            y=top["label"],
             orientation="h",
             marker_color=colors,
-            customdata=list(zip(top["share_of_harbor_pct_2025"], top["value_usd_2024"], top["weight_kg_2025"])),
-            text=[f"USD {v/1e6:,.2f} jt ({s:.1f}%)" for v, s in zip(top["value_usd_2025"], top["share_of_harbor_pct_2025"])],
+            customdata=list(zip(top["share_pct_2025"], top["port_type"], top["weight_kg_2025"])),
+            text=[f"USD {v/1e6:,.1f} jt ({s:.1f}%)" for v, s in zip(top["value_usd_2025"], top["share_pct_2025"])],
             textposition="outside",
             hovertemplate=(
                 "<b>%{y}</b><br>"
-                "Nilai Ekspor 2025: USD %{x:,.0f}<br>"
-                "Porsi di Pelabuhan Ini: %{customdata[0]:.2f}%<br>"
-                "Nilai Ekspor 2024: USD %{customdata[1]:,.0f}<br>"
+                "Nilai Impor CIF 2025: USD %{x:,.0f}<br>"
+                "Porsi Provinsi: %{customdata[0]:.2f}%<br>"
+                "Jenis: %{customdata[1]}<br>"
                 "Berat Bersih 2025: %{customdata[2]:,.0f} kg<extra></extra>"
             ),
         )
     )
     max_x = float(top["value_usd_2025"].max()) if not top.empty else 1.0
     fig.update_layout(
-        title=f"Top {len(top)} Provinsi Asal yang Mengirim Ekspor via {selected_harbor} (2025)",
-        xaxis_title="Nilai Ekspor FOB (USD)",
+        title=f"Top {len(top)} Pelabuhan Bongkar Impor Regional V (2025)",
+        xaxis_title="Nilai Impor CIF (USD)",
         xaxis_range=[0, max_x * 1.32],
     )
-    return _style(fig, max(360, min(580, 34 * len(top) + 110)))
+    return _style(fig, max(400, min(640, 32 * len(top) + 110)))
+
+
+def import_port_yoy_bar(port_df: pd.DataFrame, top_n: int = 12) -> go.Figure:
+    """Perbandingan nilai impor CIF (USD) 2024 vs 2025 untuk pelabuhan bongkar utama."""
+    active = port_df[(port_df["value_usd_2024"] > 0) | (port_df["value_usd_2025"] > 0)].copy()
+    fig = go.Figure()
+    if active.empty:
+        fig.update_layout(title="Perbandingan Nilai Impor Pelabuhan Bongkar: 2024 vs 2025")
+        return _style(fig, 380)
+
+    top = active.sort_values("value_usd_2025", ascending=False).head(top_n).copy()
+    top["label"] = top.apply(
+        lambda r: f"{r['pelabuhan_bongkar']} ({PROVINCE_SHORT_LABELS.get(r['province'], r['province'])})",
+        axis=1,
+    )
+    fig.add_trace(
+        go.Bar(
+            name="2024",
+            x=top["label"],
+            y=top["value_usd_2024"],
+            marker_color=COLORS["sky"],
+            hovertemplate="<b>%{x}</b><br>2024: USD %{y:,.0f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="2025",
+            x=top["label"],
+            y=top["value_usd_2025"],
+            marker_color=COLORS["navy"],
+            customdata=top["yoy_pct"],
+            hovertemplate="<b>%{x}</b><br>2025: USD %{y:,.0f}<br>YoY: %{customdata:+.2f}%<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"Perbandingan Nilai Impor Pelabuhan Bongkar Utama: 2024 vs 2025 (Top {len(top)})",
+        barmode="group",
+        yaxis_title="Nilai Impor CIF (USD)",
+        xaxis_tickangle=-25,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    return _style(fig, 430)
 
 
 
@@ -901,42 +1093,234 @@ def port_yoy_comparison_bar(port_df: pd.DataFrame, top_n: int = 12) -> go.Figure
     return _style(fig, 430)
 
 
-def harbor_top_origin_provinces_bar(origins_df: pd.DataFrame, selected_harbor: str, top_n: int = 12) -> go.Figure:
-    """Provinsi asal barang teratas yang mengirim ekspor melalui satu pelabuhan muat terpilih (2025)."""
-    fig = go.Figure()
+def harbor_top_origin_provinces_pie(origins_df: pd.DataFrame, selected_harbor: str, top_n: int = 8) -> go.Figure:
+    """Diagram donat/pie provinsi asal yang mengirim ekspor melalui satu pelabuhan muat terpilih (2025)."""
     sub = origins_df[
         (origins_df["pelabuhan_muat"] == selected_harbor) & (origins_df["value_usd_2025"] > 0)
     ].copy()
     if sub.empty:
-        fig.update_layout(title=f"Provinsi Asal Pengirim Teratas melalui {selected_harbor} (2025)")
+        fig = go.Figure()
+        fig.update_layout(title=f"Provinsi Asal Pengirim melalui {selected_harbor} (2025)")
+        return _style(fig, 440)
+
+    sub = sub.sort_values("value_usd_2025", ascending=False).copy()
+    sub["prov_label"] = sub["origin_province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p.title()))
+    if len(sub) > top_n:
+        top = sub.iloc[:top_n][["prov_label", "value_usd_2025"]].copy()
+        others_val = float(sub.iloc[top_n:]["value_usd_2025"].sum())
+        if others_val > 0:
+            top = pd.concat([top, pd.DataFrame([{"prov_label": "Lainnya", "value_usd_2025": others_val}])], ignore_index=True)
+    else:
+        top = sub[["prov_label", "value_usd_2025"]].copy()
+
+    color_map = {PROVINCE_SHORT_LABELS.get(k, k): v for k, v in PROVINCE_COLORS.items()}
+    palette = BLUE_SEQUENCE + ["#F59E0B", "#10B981", "#6366F1", "#94A3B8"]
+    colors = [color_map.get(lbl, palette[i % len(palette)]) for i, lbl in enumerate(top["prov_label"])]
+
+    fig = px.pie(
+        top,
+        names="prov_label",
+        values="value_usd_2025",
+        hole=0.52,
+    )
+    fig.update_traces(
+        marker=dict(colors=colors),
+        hovertemplate="Provinsi Asal: %{label}<br>Nilai Ekspor 2025: USD %{value:,.0f}<br>Porsi: %{percent}<extra></extra>",
+        textposition="inside",
+        texttemplate="%{percent}",
+        insidetextfont=dict(color="white", size=13),
+    )
+    fig.update_layout(
+        title=f"Komposisi Provinsi Pengirim via {selected_harbor} (2025)",
+        legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02),
+    )
+    return _style(fig, 440)
+
+
+def port_cluster_estimate_pie(
+    harbor_clusters_df: pd.DataFrame,
+    port_col: str,
+    selected_harbor: str,
+    title: str | None = None,
+) -> go.Figure:
+    """Diagram donat/pie estimasi komposisi klaster komoditas untuk satu pelabuhan terpilih (2025)."""
+    fig = go.Figure()
+    sub = harbor_clusters_df[harbor_clusters_df[port_col] == selected_harbor].copy()
+    if sub.empty:
+        fig.update_layout(title=title or f"Estimasi Komposisi Klaster · {selected_harbor} (2025)")
+        return _style(fig, 440)
+
+    agg = (
+        sub.groupby("cluster_name", as_index=False)["estimated_value_usd"]
+        .sum()
+        .sort_values("estimated_value_usd", ascending=False)
+    )
+    agg = agg[agg["estimated_value_usd"] > 0]
+    if agg.empty:
+        fig.update_layout(title=title or f"Estimasi Komposisi Klaster · {selected_harbor} (2025)")
+        return _style(fig, 440)
+
+    fig = px.pie(
+        agg,
+        names="cluster_name",
+        values="estimated_value_usd",
+        hole=0.52,
+        color="cluster_name",
+        color_discrete_map=CLUSTER_COLORS,
+    )
+    fig.update_traces(
+        hovertemplate="Klaster: %{label}<br>Estimasi Nilai 2025: USD %{value:,.0f}<br>Porsi: %{percent}<extra></extra>",
+        textposition="inside",
+        texttemplate="%{percent}",
+        insidetextfont=dict(color="white", size=13),
+    )
+    fig.update_layout(
+        title=title or f"Estimasi Komposisi Klaster · {selected_harbor} (2025)",
+        legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02),
+    )
+    return _style(fig, 440)
+
+
+def port_cluster_estimate_bar(
+    harbor_clusters_df: pd.DataFrame,
+    port_col: str,
+    title: str = "Estimasi Komposisi Klaster Komoditas per Pelabuhan (2025)",
+    top_n: int = 12,
+) -> go.Figure:
+    """Grafik batang bertumpuk estimasi nilai ekspor/impor per klaster pada pelabuhan teratas."""
+    fig = go.Figure()
+    if harbor_clusters_df.empty:
+        fig.update_layout(title=title)
         return _style(fig, 380)
 
-    top = sub.sort_values("value_usd_2025", ascending=False).head(top_n).sort_values("value_usd_2025", ascending=True)
-    top["prov_label"] = top["origin_province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p.title()))
-    colors = [PROVINCE_COLORS.get(p, COLORS["blue"]) for p in top["origin_province"]]
+    df = harbor_clusters_df.copy()
+    df["port_label"] = df.apply(
+        lambda r: f"{r[port_col]} ({PROVINCE_SHORT_LABELS.get(r['province'], r['province'])})",
+        axis=1,
+    )
+    top_labels = (
+        df.groupby("port_label")["estimated_value_usd"]
+        .sum()
+        .sort_values(ascending=False)
+        .head(top_n)
+        .index.tolist()
+    )
+    sub = df[df["port_label"].isin(top_labels)].copy()
+    ordered_labels = list(reversed(top_labels))
+
+    cluster_order = (
+        sub.groupby("cluster_name")["estimated_value_usd"]
+        .sum()
+        .sort_values(ascending=False)
+        .index.tolist()
+    )
+    for cluster in cluster_order:
+        c_sub = sub[sub["cluster_name"] == cluster].set_index("port_label").reindex(ordered_labels).fillna(0.0)
+        fig.add_trace(
+            go.Bar(
+                name=cluster,
+                y=ordered_labels,
+                x=c_sub["estimated_value_usd"].tolist(),
+                orientation="h",
+                marker_color=CLUSTER_COLORS.get(cluster, COLORS["blue"]),
+                customdata=c_sub["cluster_share_pct"].tolist(),
+                hovertemplate=(
+                    "<b>%{y}</b><br>"
+                    f"Klaster: {cluster}<br>"
+                    "Estimasi Nilai 2025: USD %{x:,.0f}<br>"
+                    "Porsi Klaster Provinsi: %{customdata:.1f}%<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_layout(
+        title=title,
+        barmode="stack",
+        xaxis_title="Estimasi Nilai (USD)",
+        legend=dict(orientation="h", yanchor="top", y=-0.16, xanchor="left", x=0),
+    )
+    return _style(fig, max(420, min(660, 36 * len(ordered_labels) + 150)))
+
+
+def import_port_ranking_bar(port_df: pd.DataFrame, top_n: int = 15) -> go.Figure:
+    """Grafik peringkat nilai impor CIF (USD) per pelabuhan bongkar Regional V (2025)."""
+    active = port_df[port_df["value_usd_2025"] > 0].copy()
+    if active.empty:
+        fig = go.Figure()
+        fig.update_layout(title="Peringkat Pelabuhan Bongkar Impor (2025)")
+        return _style(fig, 400)
+
+    top = active.sort_values("value_usd_2025", ascending=False).head(top_n).sort_values("value_usd_2025", ascending=True)
+    top["label"] = top.apply(
+        lambda r: f"{r['pelabuhan_bongkar']} ({PROVINCE_SHORT_LABELS.get(r['province'], r['province'])})",
+        axis=1,
+    )
+    colors = [PROVINCE_COLORS.get(p, COLORS["blue"]) for p in top["province"]]
 
     fig = go.Figure(
         go.Bar(
             x=top["value_usd_2025"],
-            y=top["prov_label"],
+            y=top["label"],
             orientation="h",
             marker_color=colors,
-            customdata=list(zip(top["share_of_harbor_pct_2025"], top["value_usd_2024"], top["weight_kg_2025"])),
-            text=[f"USD {v/1e6:,.2f} jt ({s:.1f}%)" for v, s in zip(top["value_usd_2025"], top["share_of_harbor_pct_2025"])],
+            customdata=list(zip(top["share_pct_2025"], top["port_type"], top["weight_kg_2025"])),
+            text=[f"USD {v/1e6:,.1f} jt ({s:.1f}%)" for v, s in zip(top["value_usd_2025"], top["share_pct_2025"])],
             textposition="outside",
             hovertemplate=(
                 "<b>%{y}</b><br>"
-                "Nilai Ekspor 2025: USD %{x:,.0f}<br>"
-                "Porsi di Pelabuhan Ini: %{customdata[0]:.2f}%<br>"
-                "Nilai Ekspor 2024: USD %{customdata[1]:,.0f}<br>"
+                "Nilai Impor CIF 2025: USD %{x:,.0f}<br>"
+                "Porsi Provinsi: %{customdata[0]:.2f}%<br>"
+                "Jenis: %{customdata[1]}<br>"
                 "Berat Bersih 2025: %{customdata[2]:,.0f} kg<extra></extra>"
             ),
         )
     )
     max_x = float(top["value_usd_2025"].max()) if not top.empty else 1.0
     fig.update_layout(
-        title=f"Top {len(top)} Provinsi Asal yang Mengirim Ekspor via {selected_harbor} (2025)",
-        xaxis_title="Nilai Ekspor FOB (USD)",
+        title=f"Top {len(top)} Pelabuhan Bongkar Impor Regional V (2025)",
+        xaxis_title="Nilai Impor CIF (USD)",
         xaxis_range=[0, max_x * 1.32],
     )
-    return _style(fig, max(360, min(580, 34 * len(top) + 110)))
+    return _style(fig, max(400, min(640, 32 * len(top) + 110)))
+
+
+def import_port_yoy_bar(port_df: pd.DataFrame, top_n: int = 12) -> go.Figure:
+    """Perbandingan nilai impor CIF (USD) 2024 vs 2025 untuk pelabuhan bongkar utama."""
+    active = port_df[(port_df["value_usd_2024"] > 0) | (port_df["value_usd_2025"] > 0)].copy()
+    fig = go.Figure()
+    if active.empty:
+        fig.update_layout(title="Perbandingan Nilai Impor Pelabuhan Bongkar: 2024 vs 2025")
+        return _style(fig, 380)
+
+    top = active.sort_values("value_usd_2025", ascending=False).head(top_n).copy()
+    top["label"] = top.apply(
+        lambda r: f"{r['pelabuhan_bongkar']} ({PROVINCE_SHORT_LABELS.get(r['province'], r['province'])})",
+        axis=1,
+    )
+    fig.add_trace(
+        go.Bar(
+            name="2024",
+            x=top["label"],
+            y=top["value_usd_2024"],
+            marker_color=COLORS["sky"],
+            hovertemplate="<b>%{x}</b><br>2024: USD %{y:,.0f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            name="2025",
+            x=top["label"],
+            y=top["value_usd_2025"],
+            marker_color=COLORS["navy"],
+            customdata=top["yoy_pct"],
+            hovertemplate="<b>%{x}</b><br>2025: USD %{y:,.0f}<br>YoY: %{customdata:+.2f}%<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title=f"Perbandingan Nilai Impor Pelabuhan Bongkar Utama: 2024 vs 2025 (Top {len(top)})",
+        barmode="group",
+        yaxis_title="Nilai Impor CIF (USD)",
+        xaxis_tickangle=-25,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    return _style(fig, 430)

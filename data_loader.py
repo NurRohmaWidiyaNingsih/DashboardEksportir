@@ -12,6 +12,7 @@ import streamlit as st
 FILE_NAME = "Data Eksportir Wilayah Regional V Tahun 2020 (BPS).xlsx"
 DOMESTIC_FILE_NAME = "all_ekstrak_labeled_dedup.xlsx"
 PORT_FILE_NAME = "pelabuhan_export_2025.xlsx"
+IMPORT_PORT_FILE_NAME = "pelabuhan_import_2025.xlsx"
 SVG_MAP_FILE = "country.svg"
 PROVINCE_SVG_FILES = {
     "JAWA TIMUR": "Jawa Timur_Labeled.svg",
@@ -93,6 +94,13 @@ def find_port_workbook() -> Path | None:
     """Cari file data pelabuhan muat (pelabuhan_export_2025.xlsx) pada data/ atau folder proyek."""
     project_dir = Path(__file__).resolve().parent
     candidates = [project_dir / "data" / PORT_FILE_NAME, project_dir / PORT_FILE_NAME]
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def find_import_port_workbook() -> Path | None:
+    """Cari file data pelabuhan bongkar impor (pelabuhan_import_2025.xlsx) pada data/ atau folder proyek."""
+    project_dir = Path(__file__).resolve().parent
+    candidates = [project_dir / "data" / IMPORT_PORT_FILE_NAME, project_dir / IMPORT_PORT_FILE_NAME]
     return next((path for path in candidates if path.is_file()), None)
 
 
@@ -948,3 +956,72 @@ def load_port_data(file_path: str, modified_time: float) -> tuple[pd.DataFrame, 
         if col in splits.columns:
             splits[col] = pd.to_numeric(splits[col], errors="coerce")
     return ports, splits, origins
+
+
+@st.cache_data(show_spinner=False)
+def load_import_port_data(file_path: str, modified_time: float) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Muat data impor pelabuhan bongkar (Lampiran 5 & Lampiran 6 BPS 2025)."""
+    del modified_time
+    ports = pd.read_excel(file_path, sheet_name="Import_Port_Breakdown")
+    summary = pd.read_excel(file_path, sheet_name="Import_Province_Summary")
+    clusters = pd.read_excel(file_path, sheet_name="Import_Cluster_by_Province")
+    for df_part in (ports, summary, clusters):
+        if "province" in df_part.columns:
+            df_part["province"] = df_part["province"].astype(str).str.strip().str.upper()
+    for col in ("weight_kg_2024", "weight_kg_2025", "value_usd_2024", "value_usd_2025", "share_pct_2024", "share_pct_2025", "yoy_pct"):
+        if col in ports.columns:
+            ports[col] = pd.to_numeric(ports[col], errors="coerce")
+    for col in ("total_import_kg_2024", "total_import_kg_2025", "total_import_usd_2024", "total_import_usd_2025", "yoy_pct"):
+        if col in summary.columns:
+            summary[col] = pd.to_numeric(summary[col], errors="coerce")
+    for col in ("weight_kg_2024", "weight_kg_2025", "value_usd_2024", "value_usd_2025", "share_pct_2025"):
+        if col in clusters.columns:
+            clusters[col] = pd.to_numeric(clusters[col], errors="coerce")
+    return ports, summary, clusters
+
+
+def estimate_port_cluster_breakdown(
+    port_df: pd.DataFrame,
+    prov_cluster_df: pd.DataFrame,
+    port_col: str,
+    prov_value_col: str = "value_usd",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Estimasi komposisi & klaster dominan per pelabuhan secara proporsional terhadap komposisi klaster provinsi."""
+    if port_df.empty or prov_cluster_df.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    c_agg = (
+        prov_cluster_df.groupby(["province", "cluster_name"], as_index=False)[prov_value_col]
+        .sum()
+        .rename(columns={prov_value_col: "prov_cluster_usd"})
+    )
+    c_totals = c_agg.groupby("province", as_index=False)["prov_cluster_usd"].sum().rename(
+        columns={"prov_cluster_usd": "prov_total_usd"}
+    )
+    c_agg = c_agg.merge(c_totals, on="province", how="left")
+    c_agg["cluster_share"] = c_agg.apply(
+        lambda r: (r["prov_cluster_usd"] / r["prov_total_usd"]) if r["prov_total_usd"] > 0 else 0.0,
+        axis=1,
+    )
+
+    p_sub = port_df[port_df["value_usd_2025"] > 0][["province", port_col, "value_usd_2025"]].copy()
+    if p_sub.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    joined = p_sub.merge(c_agg[["province", "cluster_name", "cluster_share"]], on="province", how="inner")
+    joined["estimated_value_usd"] = joined["value_usd_2025"] * joined["cluster_share"]
+    joined["cluster_share_pct"] = joined["cluster_share"] * 100.0
+
+    dominant = (
+        joined.sort_values(["province", port_col, "estimated_value_usd"], ascending=[True, True, False])
+        .drop_duplicates(subset=["province", port_col])
+        .rename(
+            columns={
+                "cluster_name": "dominant_cluster",
+                "cluster_share_pct": "dominant_cluster_share_pct",
+                "estimated_value_usd": "dominant_cluster_usd",
+            }
+        )[["province", port_col, "dominant_cluster", "dominant_cluster_share_pct", "dominant_cluster_usd"]]
+        .reset_index(drop=True)
+    )
+    return joined, dominant

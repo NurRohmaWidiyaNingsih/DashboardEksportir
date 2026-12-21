@@ -16,18 +16,23 @@ from charts import (
     province_city_cluster_map,
     province_sector_mix,
     pareto_chart,
+    port_cluster_estimate_pie,
     port_location_split_bar,
     port_pareto_bar,
     port_yoy_comparison_bar,
-    harbor_top_origin_provinces_bar,
+    harbor_top_origin_provinces_pie,
+    import_port_ranking_bar,
+    import_port_yoy_bar,
     regional_cluster_map,
     top_districts,
 )
 from data_loader import (
     EXPORT_CLUSTERS,
     REGIONAL_PROVINCES,
+    estimate_port_cluster_breakdown,
     find_domestic_workbook,
     find_export_files,
+    find_import_port_workbook,
     find_port_workbook,
     find_province_svg_map,
     find_svg_map,
@@ -36,6 +41,7 @@ from data_loader import (
     load_data,
     load_domestic_data,
     load_export_data,
+    load_import_port_data,
     load_port_data,
     load_province_svg_shapes,
     summarize_domestic_city_clusters,
@@ -242,6 +248,7 @@ PAGES = [
     "Ekspor - View Provinsi",
     "Ekspor - View Negara",
     "Ekspor - Potensi Pelabuhan",
+    "Impor - Potensi Pelabuhan",
     "Ekspor - Ringkasan Direktori",
     "Domestik - Data Domestik",
 ]
@@ -721,7 +728,7 @@ elif active_page == "Ekspor - Potensi Pelabuhan":
             port_df, port_split_df, harbor_origins_df = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
 
         if not port_df.empty:
-            f_col1, f_col2, f_col3 = st.columns([1.4, 1, 1])
+            f_col1, f_col2, f_col3, f_col4 = st.columns([1.3, 0.9, 0.9, 1.0])
             with f_col1:
                 port_prov_sel = st.multiselect(
                     "Provinsi asal barang",
@@ -735,6 +742,13 @@ elif active_page == "Ekspor - Potensi Pelabuhan":
             with f_col3:
                 type_opts = ["Semua"] + sorted(port_df["port_type"].dropna().unique().tolist())
                 port_type_sel = st.selectbox("Jenis pelabuhan", type_opts, key="port_view_type")
+            with f_col4:
+                st.write("")
+                show_export_cluster_est = st.checkbox(
+                    "Estimasi klaster dominan",
+                    value=False,
+                    key="export_port_show_cluster",
+                )
 
             filtered_ports = port_df[port_df["province"].isin(port_prov_sel)].copy()
             filtered_splits = port_split_df[port_split_df["province"].isin(port_prov_sel)].copy()
@@ -780,6 +794,53 @@ elif active_page == "Ekspor - Potensi Pelabuhan":
 
             st.plotly_chart(port_yoy_comparison_bar(filtered_ports), width="stretch")
 
+            export_harbor_clusters = pd.DataFrame()
+            export_harbor_dom = pd.DataFrame()
+            if show_export_cluster_est:
+                export_harbor_clusters, export_harbor_dom = estimate_port_cluster_breakdown(
+                    filtered_ports, cluster_data, port_col="pelabuhan_muat", prov_value_col="value_usd"
+                )
+                st.warning(
+                    "Estimasi Klaster Dominan per Pelabuhan: BPS belum mempublikasikan rincian kode HS per pelabuhan muat, "
+                    "sehingga nilai per klaster dihitung secara proporsional dari komposisi klaster ekspor masing-masing provinsi asal."
+                )
+                if not export_harbor_clusters.empty:
+                    exp_harbor_order = (
+                        export_harbor_clusters.groupby("pelabuhan_muat")["estimated_value_usd"]
+                        .sum()
+                        .sort_values(ascending=False)
+                        .index.tolist()
+                    )
+                    ec_left, ec_right = st.columns([1.0, 1.5], vertical_alignment="top")
+                    with ec_left:
+                        sel_exp_cluster_harbor = st.selectbox(
+                            "Pilih pelabuhan muat (estimasi klaster)",
+                            exp_harbor_order,
+                            key="export_cluster_harbor_select",
+                        )
+                        ec_sub = (
+                            export_harbor_clusters[export_harbor_clusters["pelabuhan_muat"] == sel_exp_cluster_harbor]
+                            .groupby("cluster_name", as_index=False)["estimated_value_usd"]
+                            .sum()
+                            .sort_values("estimated_value_usd", ascending=False)
+                        )
+                        ec_tot = float(ec_sub["estimated_value_usd"].sum())
+                        ec_dom_name = str(ec_sub.iloc[0]["cluster_name"]) if not ec_sub.empty else "-"
+                        ec_dom_share = (float(ec_sub.iloc[0]["estimated_value_usd"]) / ec_tot * 100) if ec_tot > 0 else 0.0
+                        st.metric("Nilai Ekspor Pelabuhan", _usd(ec_tot))
+                        st.metric("Klaster Dominan (Estimasi)", ec_dom_name, f"{ec_dom_share:.1f}% dari pelabuhan")
+                        st.metric("Jumlah Klaster Aktif", f"{int((ec_sub['estimated_value_usd'] > 0).sum()):,} klaster")
+                    with ec_right:
+                        st.plotly_chart(
+                            port_cluster_estimate_pie(
+                                export_harbor_clusters,
+                                port_col="pelabuhan_muat",
+                                selected_harbor=sel_exp_cluster_harbor,
+                                title=f"Estimasi Komposisi Klaster Ekspor · {sel_exp_cluster_harbor} (2025)",
+                            ),
+                            width="stretch",
+                        )
+
             if not harbor_origins_df.empty:
                 st.subheader("Detail Provinsi Pengirim per Pelabuhan Muat di Jawa Timur, Bali, NTB & NTT (2025)")
                 active_origins = harbor_origins_df[harbor_origins_df["value_usd_2025"] > 0].copy()
@@ -789,27 +850,27 @@ elif active_page == "Ekspor - Potensi Pelabuhan":
                     .sort_values(ascending=False)
                     .index.tolist()
                 )
-                sel_col, m1_col, m2_col, m3_col = st.columns([1.4, 1, 0.8, 1])
-                with sel_col:
+                ho_left, ho_right = st.columns([1.0, 1.5], vertical_alignment="top")
+                with ho_left:
                     selected_harbor = st.selectbox(
                         "Pilih pelabuhan muat",
                         harbor_order,
                         key="reg5_harbor_origin_select",
                     )
-                h_sub = active_origins[active_origins["pelabuhan_muat"] == selected_harbor].sort_values(
-                    "value_usd_2025", ascending=False
-                )
-                h_total = float(h_sub["value_usd_2025"].sum())
-                h_top_prov = str(h_sub.iloc[0]["origin_province"]).title() if not h_sub.empty else "-"
-                h_top_share = float(h_sub.iloc[0]["share_of_harbor_pct_2025"]) if not h_sub.empty else 0.0
-                m1_col.metric("Total Nilai Ekspor Pelabuhan", _usd(h_total))
-                m2_col.metric("Provinsi Pengirim", f"{len(h_sub):,} provinsi")
-                m3_col.metric("Provinsi Pengirim Terbesar", h_top_prov, f"{h_top_share:.1f}% dari total")
-
-                st.plotly_chart(
-                    harbor_top_origin_provinces_bar(active_origins, selected_harbor),
-                    width="stretch",
-                )
+                    h_sub = active_origins[active_origins["pelabuhan_muat"] == selected_harbor].sort_values(
+                        "value_usd_2025", ascending=False
+                    )
+                    h_total = float(h_sub["value_usd_2025"].sum())
+                    h_top_prov = str(h_sub.iloc[0]["origin_province"]).title() if not h_sub.empty else "-"
+                    h_top_share = float(h_sub.iloc[0]["share_of_harbor_pct_2025"]) if not h_sub.empty else 0.0
+                    st.metric("Total Nilai Ekspor Pelabuhan", _usd(h_total))
+                    st.metric("Provinsi Pengirim", f"{len(h_sub):,} provinsi")
+                    st.metric("Provinsi Pengirim Terbesar", h_top_prov, f"{h_top_share:.1f}% dari total")
+                with ho_right:
+                    st.plotly_chart(
+                        harbor_top_origin_provinces_pie(active_origins, selected_harbor),
+                        width="stretch",
+                    )
 
             st.subheader("Rincian Potensi & Nilai Ekspor per Pelabuhan Muat (2024–2025)")
             table_cols = [
@@ -825,7 +886,15 @@ elif active_page == "Ekspor - Potensi Pelabuhan":
                 "share_pct_2025",
                 "yoy_pct",
             ]
-            disp_ports = filtered_ports[table_cols].sort_values(["province", "value_usd_2025"], ascending=[True, False]).copy()
+            disp_src = filtered_ports.copy()
+            if show_export_cluster_est and not export_harbor_dom.empty:
+                disp_src = disp_src.merge(
+                    export_harbor_dom[["province", "pelabuhan_muat", "dominant_cluster", "dominant_cluster_share_pct"]],
+                    on=["province", "pelabuhan_muat"],
+                    how="left",
+                )
+                table_cols.extend(["dominant_cluster", "dominant_cluster_share_pct"])
+            disp_ports = disp_src[table_cols].sort_values(["province", "value_usd_2025"], ascending=[True, False]).copy()
             disp_ports["province"] = disp_ports["province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p))
             disp_ports = disp_ports.rename(
                 columns={
@@ -840,6 +909,8 @@ elif active_page == "Ekspor - Potensi Pelabuhan":
                     "value_usd_2025": "Nilai Ekspor 2025 (USD)",
                     "share_pct_2025": "Porsi 2025 (%)",
                     "yoy_pct": "Pertumbuhan YoY (%)",
+                    "dominant_cluster": "Klaster Dominan (Estimasi)",
+                    "dominant_cluster_share_pct": "Porsi Klaster (%)",
                 }
             )
             st.dataframe(
@@ -853,6 +924,174 @@ elif active_page == "Ekspor - Potensi Pelabuhan":
                     "Nilai Ekspor 2025 (USD)": st.column_config.NumberColumn(format="USD %,.0f"),
                     "Porsi 2025 (%)": st.column_config.NumberColumn(format="%.2f%%"),
                     "Pertumbuhan YoY (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                    "Porsi Klaster (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                },
+            )
+
+elif active_page == "Impor - Potensi Pelabuhan":
+    imp_wb_path = find_import_port_workbook()
+    if imp_wb_path is None:
+        st.error("File data impor pelabuhan (`pelabuhan_import_2025.xlsx`) tidak ditemukan di `data/` atau folder utama proyek.")
+    else:
+        try:
+            imp_ports, imp_summary, imp_clusters = load_import_port_data(str(imp_wb_path), imp_wb_path.stat().st_mtime)
+        except Exception as error:
+            st.error(f"Data impor pelabuhan gagal dimuat: {error}")
+            imp_ports, imp_summary, imp_clusters = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+
+        if not imp_ports.empty:
+            ic1, ic2, ic3 = st.columns([1.5, 1.0, 1.0])
+            with ic1:
+                imp_prov_sel = st.multiselect(
+                    "Provinsi pelabuhan bongkar",
+                    REGIONAL_PROVINCES,
+                    default=REGIONAL_PROVINCES,
+                    key="import_port_provinces",
+                )
+            with ic2:
+                imp_type_opts = ["Semua"] + sorted(imp_ports["port_type"].dropna().unique().tolist())
+                imp_type_sel = st.selectbox("Jenis pelabuhan", imp_type_opts, key="import_port_type")
+            with ic3:
+                st.write("")
+                show_imp_cluster_est = st.checkbox(
+                    "Estimasi klaster dominan",
+                    value=True,
+                    key="import_port_show_cluster",
+                )
+
+            filt_imp = imp_ports[imp_ports["province"].isin(imp_prov_sel)].copy()
+            if imp_type_sel != "Semua":
+                filt_imp = filt_imp[filt_imp["port_type"] == imp_type_sel]
+
+            _render_top_xlsx_download(
+                top_download_slot,
+                filt_imp,
+                "impor_potensi_pelabuhan_2025.xlsx",
+                sheet_name="Impor Pelabuhan",
+            )
+
+            tot_imp_25 = float(filt_imp["value_usd_2025"].sum())
+            tot_imp_24 = float(filt_imp["value_usd_2024"].sum())
+            tot_kg_25 = float(filt_imp["weight_kg_2025"].sum())
+            yoy_imp = ((tot_imp_25 - tot_imp_24) / tot_imp_24 * 100) if tot_imp_24 > 0 else 0.0
+            top_imp_row = filt_imp.sort_values("value_usd_2025", ascending=False).head(1)
+            top_imp_name = str(top_imp_row.iloc[0]["pelabuhan_bongkar"]) if not top_imp_row.empty else "-"
+            top_imp_val = float(top_imp_row.iloc[0]["value_usd_2025"]) if not top_imp_row.empty else 0.0
+
+            ik1, ik2, ik3, ik4 = st.columns(4)
+            ik1.metric("Total Nilai Impor CIF (2025)", _usd(tot_imp_25), f"{yoy_imp:+.2f}% YoY vs 2024")
+            ik2.metric("Total Berat Bersih (2025)", f"{tot_kg_25:,.0f} kg", f"{int((filt_imp['value_usd_2025'] > 0).sum()):,} pelabuhan aktif")
+            ik3.metric("Pelabuhan Bongkar Terbesar", top_imp_name, _usd(top_imp_val))
+            ik4.metric("Cakupan Provinsi", f"{filt_imp['province'].nunique():,} provinsi", f"{len(filt_imp):,} entri pelabuhan")
+
+            st.info(
+                "Sumber: Publikasi BPS *Statistik Perdagangan Luar Negeri Impor 2025* — Lampiran 5 "
+                "(*Impor Menurut Provinsi dan Pelabuhan Bongkar, 2024 dan 2025*) & Lampiran 6 (*HS 2 Digit per Provinsi*)."
+            )
+
+            col_l, col_r = st.columns([1.15, 1])
+            with col_l:
+                st.plotly_chart(import_port_ranking_bar(filt_imp), width="stretch")
+            with col_r:
+                st.plotly_chart(import_port_yoy_bar(filt_imp), width="stretch")
+
+            imp_harbor_clusters = pd.DataFrame()
+            imp_harbor_dom = pd.DataFrame()
+            if show_imp_cluster_est and not imp_clusters.empty:
+                imp_harbor_clusters, imp_harbor_dom = estimate_port_cluster_breakdown(
+                    filt_imp, imp_clusters, port_col="pelabuhan_bongkar", prov_value_col="value_usd_2025"
+                )
+                st.warning(
+                    "Estimasi Klaster Dominan per Pelabuhan: BPS tidak merinci HS 2-digit per pelabuhan bongkar, "
+                    "sehingga komposisi klaster tiap pelabuhan diestimasi secara proporsional dari Lampiran 6 HS 2-Digit masing-masing provinsi."
+                )
+                if not imp_harbor_clusters.empty:
+                    st.subheader("Estimasi Komposisi Klaster per Pelabuhan Bongkar (2025)")
+                    imp_harbor_order = (
+                        imp_harbor_clusters.groupby("pelabuhan_bongkar")["estimated_value_usd"]
+                        .sum()
+                        .sort_values(ascending=False)
+                        .index.tolist()
+                    )
+                    ic_left, ic_right = st.columns([1.0, 1.5], vertical_alignment="top")
+                    with ic_left:
+                        sel_imp_cluster_harbor = st.selectbox(
+                            "Pilih pelabuhan bongkar",
+                            imp_harbor_order,
+                            key="import_cluster_harbor_select",
+                        )
+                        ic_sub = (
+                            imp_harbor_clusters[imp_harbor_clusters["pelabuhan_bongkar"] == sel_imp_cluster_harbor]
+                            .groupby("cluster_name", as_index=False)["estimated_value_usd"]
+                            .sum()
+                            .sort_values("estimated_value_usd", ascending=False)
+                        )
+                        ic_tot = float(ic_sub["estimated_value_usd"].sum())
+                        ic_dom_name = str(ic_sub.iloc[0]["cluster_name"]) if not ic_sub.empty else "-"
+                        ic_dom_share = (float(ic_sub.iloc[0]["estimated_value_usd"]) / ic_tot * 100) if ic_tot > 0 else 0.0
+                        st.metric("Total Impor Pelabuhan (CIF)", _usd(ic_tot))
+                        st.metric("Klaster Dominan (Estimasi)", ic_dom_name, f"{ic_dom_share:.1f}% dari pelabuhan")
+                        st.metric("Jumlah Klaster Aktif", f"{int((ic_sub['estimated_value_usd'] > 0).sum()):,} klaster")
+                    with ic_right:
+                        st.plotly_chart(
+                            port_cluster_estimate_pie(
+                                imp_harbor_clusters,
+                                port_col="pelabuhan_bongkar",
+                                selected_harbor=sel_imp_cluster_harbor,
+                                title=f"Estimasi Komposisi Klaster Impor · {sel_imp_cluster_harbor} (2025)",
+                            ),
+                            width="stretch",
+                        )
+
+            st.subheader("Rincian Impor Inbound per Pelabuhan Bongkar Regional V (2024–2025)")
+            imp_cols = [
+                "province",
+                "pelabuhan_bongkar",
+                "port_type",
+                "weight_kg_2024",
+                "weight_kg_2025",
+                "value_usd_2024",
+                "value_usd_2025",
+                "share_pct_2025",
+                "yoy_pct",
+            ]
+            disp_imp_src = filt_imp.copy()
+            if show_imp_cluster_est and not imp_harbor_dom.empty:
+                disp_imp_src = disp_imp_src.merge(
+                    imp_harbor_dom[["province", "pelabuhan_bongkar", "dominant_cluster", "dominant_cluster_share_pct"]],
+                    on=["province", "pelabuhan_bongkar"],
+                    how="left",
+                )
+                imp_cols.extend(["dominant_cluster", "dominant_cluster_share_pct"])
+            disp_imp = disp_imp_src[imp_cols].sort_values(["province", "value_usd_2025"], ascending=[True, False]).copy()
+            disp_imp["province"] = disp_imp["province"].map(lambda p: PROVINCE_SHORT_LABELS.get(p, p))
+            disp_imp = disp_imp.rename(
+                columns={
+                    "province": "Provinsi",
+                    "pelabuhan_bongkar": "Pelabuhan Bongkar",
+                    "port_type": "Jenis Pelabuhan",
+                    "weight_kg_2024": "Berat Bersih 2024 (kg)",
+                    "weight_kg_2025": "Berat Bersih 2025 (kg)",
+                    "value_usd_2024": "Nilai Impor CIF 2024 (USD)",
+                    "value_usd_2025": "Nilai Impor CIF 2025 (USD)",
+                    "share_pct_2025": "Porsi Provinsi 2025 (%)",
+                    "yoy_pct": "Pertumbuhan YoY (%)",
+                    "dominant_cluster": "Klaster Dominan (Estimasi)",
+                    "dominant_cluster_share_pct": "Porsi Klaster (%)",
+                }
+            )
+            st.dataframe(
+                disp_imp,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Berat Bersih 2024 (kg)": st.column_config.NumberColumn(format="%,.0f"),
+                    "Berat Bersih 2025 (kg)": st.column_config.NumberColumn(format="%,.0f"),
+                    "Nilai Impor CIF 2024 (USD)": st.column_config.NumberColumn(format="USD %,.0f"),
+                    "Nilai Impor CIF 2025 (USD)": st.column_config.NumberColumn(format="USD %,.0f"),
+                    "Porsi Provinsi 2025 (%)": st.column_config.NumberColumn(format="%.2f%%"),
+                    "Pertumbuhan YoY (%)": st.column_config.NumberColumn(format="%+.2f%%"),
+                    "Porsi Klaster (%)": st.column_config.NumberColumn(format="%.1f%%"),
                 },
             )
 
